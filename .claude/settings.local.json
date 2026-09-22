@@ -1,0 +1,18 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(python -m py_compile daily_log.py insight.py bigmoney.py trend.py report.py)",
+      "PowerShell(py -m py_compile daily_log.py insight.py bigmoney.py trend.py report.py)",
+      "PowerShell(if \\($?\\) { \"OK\" })",
+      "Bash(echo \"exit: $?\")",
+      "Bash(find /c/Users/awesome -iname \"python.exe\" 2>/dev/null | head -20; find /c/ -maxdepth 3 -iname \"python*\" 2>/dev/null)",
+      "Read(//c/Users/awesome/**)",
+      "Read(//c//**)",
+      "Bash(\"/c/Users/awesome/.conda/envs/nsy240_trbot/python.exe\" -m py_compile daily_log.py insight.py bigmoney.py trend.py report.py)",
+      "Bash(grep -vE '_[0-9]{8}\\\\.txt$')",
+      "Bash(\"/c/Users/awesome/.conda/envs/nsy240_trbot/python.exe\" -m py_compile archive_logs.py main.py)",
+      "WebSearch",
+      "WebFetch(domain:download.kiwoom.com)"
+    ]
+  }
+}
