@@ -157,15 +157,23 @@ def extract_signals(g: pd.DataFrame) -> dict:
     # 2. 트리플 매집 (가격 위치 무관)
     triple_all = g[
         (g["외국인"] > 0) & (g["투신"] > 0) & (g["사모"] > 0) & (g["개인"] < 0)
-        & (g["꾸준함점수"] > 5) & (g["가격위치"] < BOTTOM_ZONE_PCT)
+        & (g["꾸준함점수"] > 5)
     ].sort_values("가격위치", ascending=True)
 
     # 3. 쌍끌이 + 바닥권
-    double_bottom = g[
+    double_base = g[
         (g["외국인"] > 0) & ((g["투신"] > 0) | (g["사모"] > 0))
-        & (g["개인"] < 0) & (g["가격위치"] < BOTTOM_ZONE_PCT)
+        & (g["개인"] < 0)
         & ~g["종목명"].isin(triple_all["종목명"])
-    ].sort_values("꾸준함점수", ascending=False)
+    ]
+    double_strict = double_base[double_base["가격위치"] < BOTTOM_ZONE_PCT] \
+        .sort_values("꾸준함점수", ascending=False)
+    if len(double_strict) < 10:
+        double_fill = double_base[~double_base["종목명"].isin(double_strict["종목명"])] \
+            .sort_values("가격위치", ascending=True)
+        double_bottom = pd.concat([double_strict, double_fill]).head(10)
+    else:
+        double_bottom = double_strict.head(10)
 
     # 4. 꾸준함 상위 (일관성 랭킹)
     steady = g[
@@ -182,7 +190,7 @@ def extract_signals(g: pd.DataFrame) -> dict:
         "pension_sell": pension_sell,
         "triple_bottom": triple_bottom.head(8),
         "triple_all": triple_all.head(10),
-        "double_bottom": double_bottom.head(8),
+        "double_bottom": double_bottom,
         "steady": steady.head(10),
         "danger": danger.head(8),
     }
@@ -289,11 +297,6 @@ def log_pension_signals(signals: dict, day_to: int):
 
 
 def build_insight() -> tuple[str, str]:
-    """
-    Returns:
-        insight_text : 슬랙용 포맷 텍스트
-        raw_summary  : Claude에게 전달할 데이터 요약 (해석용)
-    """
     df = load_trend_data()
     g, day_from, day_to = compute_metrics(df)
     signals = extract_signals(g)
