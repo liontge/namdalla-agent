@@ -22,7 +22,6 @@ import sys
 import time
 from datetime import datetime, date
 
-import schedule
 from PyQt5.QtWidgets import QApplication
 #from slack_sdk import WebClient
 from telegram_notify import send_telegram
@@ -30,6 +29,7 @@ from telegram_notify import send_telegram
 import db
 import config
 from intraday_kiwoom import IntradayKiwoom
+from market_calendar import is_market_open
 
 # ── 파라미터 (필요시 조정) ──────────────────────────
 COLLECT_TIMES = ["09:33", "10:03", "11:33", "13:33", "14:33"]
@@ -97,7 +97,7 @@ def _prior_trend_won(code: str) -> dict:
 
 def _is_market_hours() -> bool:
     now = datetime.now()
-    if now.weekday() >= 5:
+    if not is_market_open(now.date()):
         return False
     open_t = now.replace(hour=9, minute=0, second=0, microsecond=0)
     close_t = now.replace(hour=15, minute=30, second=0, microsecond=0)
@@ -112,6 +112,7 @@ def collect_session(session_label: str):
     print(f"\n{'='*50}\n📡 [{session_label}] 잠정 투자자 수집 시작 — {datetime.now()}\n{'='*50}")
     watch = _load_watch_codes()
     if not watch:
+        send_telegram(f"⚠️ [{session_label}] 종목 리스트 없음 — 수집 스킵됨")
         return
 
     # 전체 시장 데이터 한 번씩만 받아옴 (연기금/외국인)
@@ -120,16 +121,31 @@ def collect_session(session_label: str):
     foreigner_all = kiwoom.get_intraday_investor_all("foreigner")
     print(f"   → 연기금 {len(pension_all)}종목, 투신 {len(trust_all)}종목, "
          f"외국인 {len(foreigner_all)}종목 수신")
+
+    if len(pension_all) == 0 and len(trust_all) == 0 and len(foreigner_all) == 0:
+        send_telegram(f"⚠️ [{session_label}] opt10063 응답 0건 — 휴장일이거나 TR 실패 가능성")
     
     buyers = []
+    sellers = []
     for code, name in watch.items():
-        amt = pension_all.get(code, {}).get("금액", 0) * OPT10063_UNIT
-        if amt > 0:
-            buyers.append((name, code, amt))
+        pension_amt = pension_all.get(code, {}).get("금액", 0) * OPT10063_UNIT
+        foreigner_amt = foreigner_all.get(code, {}).get("금액", 0) * OPT10063_UNIT
+        if pension_amt > 0:
+            buyers.append((name, code, pension_amt))
+        if foreigner_amt < 0:
+            sellers.append((name, code, foreigner_amt))
+
     if buyers:
         buyers.sort(key=lambda x: x[2], reverse=True)
         lines = [f"📈 *[{session_label}] 연기금 순매수 중인 종목* (관심종목 내)\n"]
         for name, code, amt in buyers[:15]:
+            lines.append(f"> {name}({code}): {_fmt_won(amt)}")
+        send_telegram("\n".join(lines))
+
+    if sellers:
+        sellers.sort(key=lambda x: x[2])   # 매도금액이 가장 큰(가장 음수인) 순
+        lines = [f"📉 *[{session_label}] 외국인 순매도 중인 종목* (관심종목 내)\n"]
+        for name, code, amt in sellers[:15]:
             lines.append(f"> {name}({code}): {_fmt_won(amt)}")
         send_telegram("\n".join(lines))
         
@@ -245,18 +261,22 @@ def _log_snapshot(session, code, name, pension_won, trust_won, foreigner_won):
                f"{pension_won},{trust_won},{foreigner_won}\n")
                
 if __name__ == "__main__":
+    from datetime import datetime as _dt
+
+    if not is_market_open():
+        print("⏸️ 오늘은 휴장일 — 실행하지 않고 바로 종료")
+        sys.exit(0)
+
+    now_hm = _dt.now().strftime("%H:%M")
+
     app = QApplication(sys.argv)
     print("🔑 키움 OpenAPI 로그인...")
     kiwoom = IntradayKiwoom()
     print("✅ 로그인 성공\n")
 
-    for t in COLLECT_TIMES:
-        schedule.every().day.at(t).do(collect_session, session_label=t)
-
-    schedule.every().day.at("14:40").do(send_daily_summary)
-
-    print(f"🤖 추종매매 로거 대기 중 (수집 시각: {COLLECT_TIMES}, 실매매 없음 — 로그만 기록)")
-    while True:
-        schedule.run_pending()
-        app.processEvents()
-        time.sleep(1)
+    if now_hm == "14:40":
+        send_daily_summary()   # 내부에서 sys.exit(0) 호출됨
+    else:
+        collect_session(session_label=now_hm)
+        print("🏁 이번 세션 수집 완료 — 프로세스 종료")
+        sys.exit(0)
