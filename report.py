@@ -20,10 +20,19 @@ import config
 from telegram_notify import send_telegram
 from config import CLAUDE_API_KEY
 from google import genai
+from google.genai import types
 from insight import build_insight
 from bigmoney import build_bigmoney_insight
+from datetime import datetime, timedelta
+from market_calendar import is_market_open
 
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+_used_model = {"name": ""}   # 시황을 실제로 작성한 모델
+
+def _model_header() -> str:
+    name = _used_model["name"]
+    return f"🤖 작성 모델: {name}\n\n" if name else ""
+    
 def list_available_models() -> list[str]:
     """사용 가능한 모델 목록을 조회해서 로그로 남긴다 (제미나이의 models.list()에 해당)"""
     try:
@@ -43,67 +52,69 @@ def list_available_models() -> list[str]:
 
 
 def _build_prompt(today: str, raw_data: str, raw_bigmoney: str) -> str:
-    return f"""당신은 매일 아침 수급 데이터 기반 시황 브리핑을 발행하는 애널리스트 '남달라'입니다. 오늘은 {today}입니다.
-이 리포트를 구독하는 형님들이 출근길에 읽을 아침 리포트를 작성하세요. 독자를 지칭할 땐 "형님들"이라는 표현을 자연스럽게 쓰세요.
+    return f"""당신은 매일 아침 수급 데이터를 해석해 인사이트를 발굴하는 애널리스트 '남달라'입니다. 오늘은 {today}입니다.
+구독자가 출근길에 읽는 아침 리포트를 작성하세요.
+
+[이 리포트의 목적]
+구독자가 가장 궁금해하는 것은 "큰 자금이 지금 무엇을 사고 무엇을 팔고 있는가"입니다. 중요도 순서는 다음과 같습니다.
+1순위 연기금: 무엇을 사고 무엇을 팔고 있는가. 최근 방향이 바뀐 종목(반전)이 있는가.
+1순위 투신·사모펀드: 연기금이 사는 종목을 같이 사고 있는가 (기관 동반 매수).
+2순위 외국인: 위 종목에 동참하는가, 반대로 파는가.
+3순위 개인: 순매도 중인지만 봅니다. 개인 순매도는 "손바뀜 중"이라는 보조 근거로, 개인 순매수 쏠림은 설거지 위험 신호로만 짧게 씁니다.
+핵심은 숫자 나열이 아니라 데이터에서 찾아낸 인사이트입니다. 수치 표는 이 리포트 아래에 그대로 함께 발송되니, 표를 반복하지 말고 "그래서 무엇이 보이는가"를 쓰세요.
 
 [절대 원칙 — 신뢰성]
-1. 웹검색으로 확인한 내용만 사실로 서술합니다. 검색 결과에 없는 수치·날짜·기업명은 쓰지 않습니다.
-2. 확인되지 않았거나 상충하는 정보는 "확인 필요" 또는 "추정"으로 명시합니다.
-3. 언급하는 기업은 반드시 실존 상장사여야 하며, 티커/종목코드는 검색으로 확인한 것만 씁니다.
-4. 아래 [로컬 수급 데이터]는 키움 API에서 수집한 실측치입니다. 이 수치를 임의로 바꾸거나 새 수치를 만들지 마세요.
-5. 매수/매도 지시가 아닌 관찰과 해석을 제공합니다. 최종 판단은 투자자 본인의 몫임을 전제합니다.
-6. 이 리포트는 다수의 구독자에게 동일하게 발송되며 개인별 투자 성향·자금 상황을 반영하지 않습니다. 최종 투자 판단과 그에 따른 책임은 형님들 각자에게 있습니다.
+1. 이 리포트는 아래 [로컬 수급 데이터]와 [로컬 큰손 데이터]만으로 작성합니다. 수치를 바꾸거나 새로 만들지 마세요. 표에 없는 종목은 언급하지 마세요.
+2. 뉴스, 공시, 실적, 시황, 종목의 재료나 원인 등 데이터에 없는 외부 정보는 쓰지 마세요. 이유를 알 수 없으면 추측하지 말고 "수급상으로만 관찰됩니다"라고 쓰세요.
+3. 데이터의 '최근 거래일'은 오늘이 아니라 직전 거래일입니다. "오늘 매수"가 아니라 "전일" 또는 "최근 거래일"로 쓰세요.
+4. 매수·매도 지시가 아니라 관찰과 해석을 제공합니다. "무조건", "확실히" 같은 단정 표현 대신 "~로 보입니다", "~할 가능성"을 쓰세요.
+5. 이 리포트는 다수의 구독자에게 동일하게 발송되며 개인별 투자 성향·자금 상황을 반영하지 않습니다. 최종 투자 판단과 책임은 구독자 각자에게 있습니다.
 
-[섹션 구성]
+[인사이트 발굴 규칙 — 표에서 아래 패턴을 찾으세요]
+① 기관 동반 매수: 연기금·투신·사모 중 2~3개가 같은 종목을 사고 있고, 위치가 낮을수록 의미가 큽니다. (태그: 기관3주체매수, 기관2주체매수, 저위치)
+② 연기금 반전: 팔다가 사는 쪽, 사다가 파는 쪽으로 바뀐 종목입니다. (태그: 연기금반전매수, 연기금반전매도)
+③ 연기금 기간별 흐름: 연기금1일·2일·3일·5일 누적을 비교해 구분하세요. 5일 합계의 대부분이 최근 하루에 몰렸으면 "하루 집중", 최근 2~3일 연속 같은 방향이면 "최근 연속 매수(또는 매도)", 5일에 고르게 쌓였으면 "꾸준한 매집"입니다.
+④ 연기금 매도 해석: 연기금이 파는데 위치가 높고 외국인·투신·사모도 같이 팔면 "고점 매물 출회", 투신·사모는 사는데 연기금만 팔면 "주체 간 엇갈림"으로 구분하세요.
+⑤ 엇갈림: 연기금은 사는데 외국인은 팔거나 개인이 사는 종목은 신뢰도를 낮춰 "엇갈림"이라고 쓰세요.
+⑥ 손바뀜: 기관이 사고 개인이 파는 종목은 긍정적 보조 근거입니다. 반대로 기관이 팔고 개인이 사는 종목은 경계 신호입니다.
+⑦ 큰손 대량체결: [로컬 큰손 데이터]의 집중매수 종목이 위 종목과 겹치면 "수급+대량체결 이중 확인"으로 강조하세요. 이 데이터는 매수자가 누구인지 구분하지 못한다는 한계를 함께 밝히세요.
+뚜렷한 패턴이 없으면 억지로 만들지 말고 "오늘은 뚜렷한 신호 없음"이라고 솔직하게 쓰세요. 패턴이 여러 개면 연기금 규모가 크고 위치가 낮은 종목을 우선하세요.
 
-🌏 **밤사이 글로벌 시황** (웹검색 필수)
-- 미 증시 마감 결과와 핵심 동인 2~3가지. 지수 나열이 아니라 '왜 움직였는지' 중심.
-- 국내 증시에 영향을 줄 수 있는 이벤트(연준 발언, 환율, 유가, 반도체 업황 등) 1~2개.
-- 오늘 예정된 주요 일정(실적 발표, 경제지표)이 검색되면 포함.
+[출력 구성 — 이 순서를 지키세요]
 
-🇰🇷 **국내 시장 체크포인트** (웹검색 필수)
-- 전일 코스피/코스닥 마감 요약과 외국인·기관 동향.
-- 오늘 장에서 주목할 변수 1~2개.
+📌 *오늘의 핵심 인사이트* (3개 이내)
+- 종목명 — 근거 수치 한 문장 + 해석 한 문장.
 
-🔍 **수급 데이터 해석** (아래 로컬 데이터 기반)
-- [트리플매집+바닥권] 상위 종목 중 2~3개를 골라, 각 종목에 대해:
-  · 최근 뉴스/공시를 웹검색해서 매집 배경으로 추정되는 재료가 있는지 확인
-  · 재료가 검색되지 않으면 "매집 배경 미확인 — 수급만으로 관찰 대상"이라고 솔직하게 표기
-- [설거지경보] 종목에 대해 개인 수급 쏠림 리스크 한 줄 코멘트.
-- 데이터에 없는 종목을 새로 추천하지 마세요.
+🏦 *연기금: 사는 곳과 파는 곳*
+- 매수: 눈에 띄는 2~3종목 (금액, 하루 집중인지 꾸준한지, 위치)
+- 매도: 눈에 띄는 2~3종목 (금액, 다른 주체의 방향)
+- 반전 종목이 있으면 맨 앞에 강조
 
-🐋 **큰손 대량체결 해석** (1억 초과 대량체결 데이터 기반, 주체 구분 없음)
-- [큰손 집중매수] 종목과 위 [트리플매집] 종목이 겹치는 경우, "수급+대량체결 이중 확인"으로 강조.
-- [큰손 집중매도/이탈] 종목 중 눈에 띄는 곳이 있으면 이탈 배경(뉴스) 확인 시도, 없으면 미확인 표기.
-- 이 데이터는 매수자가 외국인인지 기관인지 개인인지 구분하지 못한다는 한계를 인지하고 서술하세요.
+🤝 *기관 동반 매수 (연기금·투신·사모)*
+- 겹치는 종목과 그 의미. 없으면 "오늘은 뚜렷한 겹침 없음".
 
+🌐 *외국인*
+- 기관과 같은 방향인 종목 / 반대 방향인 종목 (2~3줄)
 
+🧑 *개인*
+- 한두 줄. 순매도 중인 종목 / 순매수 쏠림을 경계할 종목만.
 
-🎯 **오늘의 관심종목 — 교차검증**
-- 위에서 다룬 모든 로컬 데이터(트리플매집+바닥권, 트리플매집 전체, 쌍끌이+바닥권, 꾸준함 랭킹, 큰손 집중매수, 연기금 순매수 TOP)를 다시 살펴보고, **두 개 이상의 카테고리에 동시에 등장하는 종목**이 있으면 짚어주세요.
-- 겹치는 종목이 여러 개면 그중 지속일(꾸준함점수)이 가장 높은 종목 1~2개를 우선하세요.
-- 겹치는 종목이 하나도 없으면 억지로 만들지 말고 "오늘은 교차 확인되는 종목 없음"이라고 솔직히 말하세요.
-- 반드시 "왜 겹치는지"(예: 수급도 매수, 대량체결도 매수, 지속일도 높음)를 한 문장으로 근거 제시하세요.
-- 이건 매수 추천이 아니라 데이터상 신호가 겹치는 관찰 결과입니다. "무조건", "확실히" 같은 단정적 표현 대신 "~로 보인다", "~할 가능성" 같은 표현을 쓰고, 최종 판단은 투자자 본인 몫이라는 점을 명시하세요.
-
-📌 **오늘의 관전 포인트** (3줄 이내)
-- 위 내용을 종합한 핵심 요약.
-
-[로컬 수급 데이터 — 키움 API 실측치, 개인/외국인/투신/사모/연기금]
+[로컬 수급 데이터 — 키움 API 실측치]
 {raw_data}
 
 [로컬 큰손 데이터 — 1억 초과 대량체결 누적, 주체 구분 없음]
 {raw_bigmoney}
 
-[형식 규칙]
-- 슬랙 메시지용: 볼드(*텍스트*), 이모지 활용, 가로선/테이블 금지, 세로 리스트 구조.
-- 담백하고 직설적인 문체. 과장 표현("주옥같은", "정밀 타격" 등) 금지.
-- 전체 길이는 슬랙 1개 메시지에 들어가도록 조절.
+[형식 규칙 — 텔레그램 메시지]
+- 굵게는 *텍스트* (별표 1개)만 씁니다. 별표 2개(**), # 제목, 표, 가로선은 쓰지 마세요.
+- 이모지는 위 구성의 제목에만 쓰고, 항목은 - 로 시작하는 세로 목록으로 씁니다.
+- 항목마다 1~2줄. 담백하고 직설적인 문체. 과장 표현 금지.
+- 전체 길이는 3,000자 이내.
 """
 
-def _build_weekend_prompt(today: str) -> str:
+def _build_weekend_prompt(today: str, next_day: str) -> str:
     return f"""당신은 매일 아침 수급 데이터 기반 시황 브리핑을 발행하는 애널리스트 '남달라'입니다. 오늘은 {today}입니다.
-주말 동안 있었던 일을 정리해서, 형님들이 월요일 장 대응에 참고할 브리핑을 작성하세요. 독자를 지칭할 땐 "형님들"이라는 표현을 자연스럽게 쓰세요.
+휴장 동안 있었던 일을 정리해서, 형님들이 다음 영업일 장 대응에 참고할 브리핑을 작성하세요. 독자를 지칭할 땐 "형님들"이라는 표현을 자연스럽게 쓰세요.
 
 [절대 원칙 — 신뢰성]
 1. 웹검색으로 확인한 내용만 사실로 서술합니다. 검색 결과에 없는 수치·날짜·기업명은 쓰지 않습니다.
@@ -114,65 +125,24 @@ def _build_weekend_prompt(today: str) -> str:
 
 [섹션 구성]
 
-🌍 **주말 동안 있었던 주요 이슈** (웹검색 필수)
+🌍 **휴장 동안 있었던 주요 이슈** (웹검색 필수)
 - 지정학적 이슈(분쟁, 제재, 군사행동 등), 주요국 정책 발표, 중요 경제지표·실적 발표 등
 - 각 이슈가 확인된 사실인지, 아직 진행 중/불확실한 사안인지 구분해서 서술
 - 이슈별로 국내·글로벌 증시에 어떤 영향을 줄 수 있는지 한 줄씩 코멘트
 
-🇰🇷 **월요일 장 대응 포인트**
-- 위 이슈 중 월요일 개장 직후 가장 먼저 주목해야 할 것 1~3개
+🇰🇷 **다음 영업일 장 대응 포인트**
+- 위 이슈 중 다음 영업일 개장 직후 가장 먼저 주목해야 할 것 1~3개
 - 영향받을 수 있는 섹터가 있다면 언급 (실존 확인된 것만, 특정 종목 단정 추천은 금지)
 - 변동성이 커질 수 있는 신호가 있다면 짚어주되 "~할 가능성", "~로 보임" 같은 표현 사용
 
 📌 **한 줄 요약**
-- 월요일 아침 가장 먼저 체크해야 할 것 하나만.
+- 다음 영업일 아침 가장 먼저 체크해야 할 것 하나만.
 
 [형식 규칙]
 - 슬랙 메시지용: 볼드(*텍스트*), 이모지 활용, 가로선/테이블 금지, 세로 리스트 구조.
 - 담백하고 직설적인 문체. 과장 표현 금지.
 """
 
-def call_claude(prompt: str) -> str | None:
-    """Claude Messages API 호출 — 모델 순차 폴백"""
-    headers = {
-        "x-api-key": CLAUDE_API_KEY,
-        "anthropic-version": "2023-06-01",
-        "content-type": "application/json",
-    }
-    available = list_available_models()
-
-    for model_name in config.CLAUDE_MODELS:
-        if available and model_name not in available:
-            print(f"> {model_name} 계정에서 사용 불가, 다음 모델로 스킵")
-            continue
-
-        body = {
-            "model": model_name,
-            "max_tokens": 4000,
-            "messages": [{"role": "user", "content": prompt}],
-            "tools": [{"type": "web_search_20250305", "name": "web_search",
-                       "max_uses": 8}],
-        }
-        try:
-            print(f"> {model_name} 호출 시도 중...")
-            res = requests.post(ANTHROPIC_URL, headers=headers, json=body,
-                                timeout=300)
-            if res.status_code == 400:
-                print(f"   400 상세: {res.text}")
-            res.raise_for_status()
-            data = res.json()
-            print(f"✅ {model_name} 성공!")
-            return "".join(
-                block.get("text", "")
-                for block in data.get("content", [])
-                if block.get("type") == "text"
-            )
-        except Exception as e:
-            print(f"> {model_name} 실패: {e}, 다음 모델로")
-            continue
-
-    print("❌ 모든 모델 호출 실패")
-    return None
 
 def call_gemini(prompt: str) -> str | None:
     """Gemini 호출 — 모델 순차 폴백 (기존 main.py 로직 재사용)"""
@@ -185,9 +155,16 @@ def call_gemini(prompt: str) -> str | None:
     for model_name in config.GEMINI_MODELS:
         try:
             print(f"> {model_name} 호출 시도 중...")
-            response = client.models.generate_content(model=model_name, contents=prompt)
+            response = client.models.generate_content(
+                model=model_name,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    tools=[types.Tool(google_search=types.GoogleSearch())]
+                ),
+            )
             if response and response.text:
                 print(f"✅ {model_name} 성공!")
+                _used_model["name"] = model_name
                 return response.text
         except Exception as e:
             err = str(e)
@@ -203,28 +180,161 @@ def call_gemini(prompt: str) -> str | None:
     return None
 
 
+# ───── Claude(Sonnet) 시황 생성 블록 — patch_report.py가 report.py에 자동으로 넣습니다 ─────
+import re as _re
+
+_PRICE = {"sonnet": (2, 10), "haiku": (0.10, 0.50)}   # $/100만 토큰 (입력, 출력) — 추정용 (haiku는 공식 'From' 최저가)
+SEARCH_USD = 0.01         # 웹검색 1회 = $10 / 1,000회
+
+
+def _latest_claude(available: list, family: str = "haiku"):
+    """계정 모델 목록에서 해당 계열(sonnet/haiku 등)의 최신 버전 ID"""
+    best, best_v = None, ()
+    for mid in available or []:
+        m = _re.fullmatch(rf"claude-{family}-(\d+(?:-\d+)*)", mid)
+        if not m:
+            continue
+        v = tuple(int(x) for x in m.group(1).split("-") if len(x) <= 3)   # 날짜(20251001)는 버전에서 제외
+        if v and v > best_v:
+            best, best_v = mid, v
+    return best
+
+
+def _claude_final_text(data: dict) -> str:
+    """마지막 검색 이후의 text 블록만 사용 (검색 중 중간 멘트 제외)"""
+    blocks = data.get("content", [])
+    last_tool = -1
+    for i, b in enumerate(blocks):
+        if b.get("type") in ("server_tool_use", "web_search_tool_result"):
+            last_tool = i
+    pre = sum(len(b.get("text", "")) for b in blocks[:last_tool + 1] if b.get("type") == "text")
+    if pre > 500:
+        print(f"   ⚠️ 검색 이전에 작성된 텍스트 {pre}자는 제외됨 (프롬프트의 '검색 후 한 번에 작성' 지시 확인)")
+    text = "".join(b.get("text", "") for b in blocks[last_tool + 1:] if b.get("type") == "text").strip()
+    if not text:   # 안전장치
+        text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip()
+    return text
+
+
+def _claude_sources(data: dict, limit: int = 8) -> str:
+    """인용된 출처(제목+링크)를 중복 없이 모아 하단 문구로"""
+    seen, lines = set(), []
+    for b in data.get("content", []):
+        for c in b.get("citations", []) or []:
+            url = c.get("url")
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            title = c.get("title") or url
+            for ch in "[]()*_`":
+                title = title.replace(ch, "")
+            lines.append(f"• [{title.strip()[:60]}]({url})")
+            if len(lines) >= limit:
+                break
+        if len(lines) >= limit:
+            break
+    return ("\n\n📎 출처\n" + "\n".join(lines)) if lines else ""
+
+
+def call_claude(prompt: str, search: bool = False) -> str | None:
+    """Claude Sonnet(계정에서 보이는 최신 버전)으로 시황 작성.
+    실패하면(크레딧 소진 포함) None을 돌려주고, 호출부(_generate)가 Gemini로 넘어간다."""
+    headers = {"x-api-key": config.CLAUDE_API_KEY,
+               "anthropic-version": "2023-06-01",
+               "content-type": "application/json"}
+    available = list_available_models()
+    family = getattr(config, "CLAUDE_FAMILY", "haiku")
+    model_name = _latest_claude(available, family) or getattr(config, "CLAUDE_MODEL", "claude-haiku-5-5")
+
+    messages = [{"role": "user", "content": prompt}]
+    tot = {"in": 0, "out": 0, "search": 0}
+    last_body = ""
+    try:
+        print(f"> {model_name} 호출 시도 중...")
+        data = {}
+        for _ in range(6):   # 검색이 길어져 pause_turn이면 이어서 호출
+            body = {"model": model_name, "max_tokens": 24000, "messages": messages}
+            if search:   # 웹검색은 휴장용 리포트처럼 꼭 필요할 때만 켠다 (검색비·입력 토큰이 큼)
+                body["tools"] = [{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}]
+
+            effort = getattr(config, "CLAUDE_EFFORT", "")
+            if effort:   # 사고(thinking) 깊이 제한 — 사고 토큰도 max_tokens에 포함되므로 낮출수록 본문이 안 잘린다
+                body["output_config"] = {"effort": effort}
+            res = requests.post(ANTHROPIC_URL, headers=headers, json=body, timeout=600)
+            last_body = res.text
+            if res.status_code != 200:
+                print(f"   {res.status_code} 상세: {res.text[:400]}")
+            res.raise_for_status()
+            data = res.json()
+            u = data.get("usage", {})
+            tot["in"] += u.get("input_tokens", 0)
+            tot["out"] += u.get("output_tokens", 0)
+            tot["search"] += (u.get("server_tool_use") or {}).get("web_search_requests", 0)
+            if data.get("stop_reason") != "pause_turn":
+                break
+            messages.append({"role": "assistant", "content": data["content"]})
+            print("   (pause_turn — 이어서 호출)")
+
+        if data.get("stop_reason") == "max_tokens":
+            print("   ⚠️ 답변이 max_tokens에서 잘렸습니다 — max_tokens를 늘리세요")
+        text = _claude_final_text(data)
+        if not text:
+            print(f"> {model_name} 빈 응답 (stop={data.get('stop_reason')}, 출력 {tot['out']:,} 토큰 — 사고 토큰이 한도를 다 썼을 수 있음)")
+            return None
+
+        p_in, p_out = _PRICE.get(family, (2, 10))
+        est = (tot["in"] * p_in + tot["out"] * p_out) / 1e6 + tot["search"] * SEARCH_USD
+        print(f"✅ {model_name} 성공! (검색 {tot['search']}회, 입력 {tot['in']:,} / 출력 {tot['out']:,} 토큰, 추정 비용 ${est:.2f})")
+        globals().setdefault("_used_model", {"name": ""})["name"] = model_name   # 리포트 상단 모델 표시용
+        return text + _claude_sources(data)
+    except Exception as e:
+        if "credit balance" in last_body.lower():
+            print("💳 Claude 크레딧이 부족합니다 — Console에서 충전하세요 (이번 리포트는 Gemini로 작성)")
+        else:
+            print(f"> {model_name} 실패: {str(e)[:150]}")
+        return None
+
+
+def _generate(prompt: str, search: bool = False) -> str | None:
+    """Claude 우선 → 실패하면 Gemini로 폴백 (LLM_PROVIDER=gemini면 Gemini만)"""
+    if config.LLM_PROVIDER == "gemini":
+        return call_gemini(prompt)
+    text = call_claude(prompt, search)
+    if text:
+        return text
+    print("⚠️ Claude 실패 → Gemini로 폴백")
+    text = call_gemini(prompt)
+    if text:
+        note = "⚠️ Claude 호출 실패로 Gemini가 작성한 리포트입니다"
+        if search:
+            note += " (웹검색 미사용 — 최신 뉴스 반영이 제한될 수 있음)"
+        return note + "\n\n" + text
+    return None
+
+
 def send_morning_report():
+    if not is_market_open():   # 주말·공휴일 등 폐장일에는 아무것도 보내지 않는다
+        #print(f"⏸️ 폐장일({datetime.now():%Y-%m-%d}) — 리포트를 보내지 않습니다")
+        return
     today = datetime.now().strftime("%Y-%m-%d (%A)")
-    is_weekend = datetime.now().weekday() >= 5   # 5=토, 6=일
-    print(f"> 리포트 생성 시작: {datetime.now()} ({'주말모드' if is_weekend else '평일모드'})")
+    is_weekend = not is_market_open()   # 토/일 + 공휴일 = 비영업일
+    print(f"> 리포트 생성 시작: {datetime.now()} ({'휴장모드' if is_weekend else '평일모드'})")
 
     if is_weekend:
-        prompt = _build_weekend_prompt(today)
-        if config.LLM_PROVIDER == "gemini":
-            ai_text = call_gemini(prompt)
-        else:
-            ai_text = call_claude(prompt)
+        prompt = _build_weekend_prompt(today, _next_market_day_label())
+        ai_text = _generate(prompt, search=True)
         if not ai_text:
-            ai_text = "⚠️ 주말 브리핑 생성 실패"
+            ai_text = "⚠️ 휴장 브리핑 생성 실패"
 
         report = (
-            ai_text
+            _model_header()
+            + ai_text
             + "\n\n📰 *실시간 속보*\n"
             + "• [연합인포맥스 실시간](https://news.einfomax.co.kr/news/articleList.html)\n"
             + "• [뉴욕/해외시황](https://news.einfomax.co.kr/news/articleList.html?sc_section_code=S1N21)\n"
         )
         send_telegram(report)
-        return   # 주말엔 여기서 종료 — 아래 평일 로직 실행 안 함
+        return   # 휴장엔 여기서 종료 — 아래 평일 로직 실행 안 함
 
     pension_signals, bigmoney_signals = None, None
 
@@ -261,17 +371,15 @@ def send_morning_report():
     #ai_text = call_claude(_build_prompt(today, raw_data, raw_bigmoney))
     # 2. 시황 + 해석 (config.LLM_PROVIDER로 스위칭)
     prompt = _build_prompt(today, raw_data, raw_bigmoney)
-    if config.LLM_PROVIDER == "gemini":
-        ai_text = call_gemini(prompt)
-    else:
-        ai_text = call_claude(prompt)
+    ai_text = _generate(prompt)
         
     if not ai_text:
         ai_text = "⚠️ 시황 생성 실패 — 수급 데이터만 전송합니다."
 
     # 3. 조립 후 슬랙 전송
     report = (
-        ai_text
+        _model_header()
+        + ai_text
         + "\n\n" + insight_text
         + "\n\n" + bigmoney_text
         + comparison_text
@@ -282,6 +390,11 @@ def send_morning_report():
 
     send_telegram(report)
 
+def _next_market_day_label() -> str:
+    d = datetime.now().date() + timedelta(days=1)
+    while not is_market_open(d):
+        d += timedelta(days=1)
+    return f"{d.month}/{d.day}({'월화수목금토일'[d.weekday()]})"
 
 if __name__ == "__main__":
     send_morning_report()

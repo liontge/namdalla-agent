@@ -24,22 +24,27 @@ SLACK_CHANNEL     = os.getenv("SLACK_CHANNEL", "C0A83N7A90S")
 
 LLM_PROVIDER   = os.getenv("LLM_PROVIDER", "gemini")   # "claude" 또는 "gemini"
 CLAUDE_API_KEY    = os.getenv("CLAUDE_API_KEY", "")
-CLAUDE_MODELS = [
-    "claude-sonnet-5",           # 1순위
-    "claude-opus-4-8",           # 2순위 (복잡한 추론 필요시)
-    "claude-haiku-4-5-20251001", # 3순위 (가벼운 폴백)
-]
+
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
-GEMINI_MODELS  = [
-    "gemini-3.7-flash",
-    "gemini-3.6-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.5-flash",
-    "gemini-3.1-flash-lite",
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
+CLAUDE_API_KEY = os.getenv("CLAUDE_API_KEY", "")
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
+XAI_API_KEY    = os.getenv("XAI_API_KEY", "") 
+
+GEMINI_MODELS = [
+    "gemini-3.8-flash",
+	"gemini-3.7-flash",
+	"gemini-3.6-flash",
+	"gemini-3.5-flash",
+	"gemini-flash-lite-latest",
+	"gemini-3.5-flash-lite",
+	"gemini-3.1-flash-lite",
+	"gemini-2.5-flash",
+	"gemini-2.5-flash-lite",
 ]
+
+CLAUDE_FAMILY = "haiku"               # "sonnet"으로 바꾸면 Sonnet 최신 버전 사용
+CLAUDE_MODEL  = "claude-haiku-5-5"
+CLAUDE_EFFORT = "low"
 
 # ── 구글 시트 ────────────────────────────────
 SPREADSHEET_ID    = "1otDhfW5tBU5Ic4OA6BWBPBLZ2YnVk-ZV7Z8BqPwKPmQ"
@@ -83,3 +88,5 @@ SUPABASE_KEY = os.getenv("SUPABASE_KEY", "")
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID   = os.getenv("TELEGRAM_CHAT_ID", "")
+
+MAX_POSITION_PCT = 70

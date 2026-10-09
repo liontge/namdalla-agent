@@ -19,7 +19,7 @@ import pandas as pd
 
 from config import (SPREADSHEET_ID, GID_TREND,
                     INSIGHT_DAYS, PRICE_RANGE_DAYS,
-                    BOTTOM_ZONE_PCT, MIN_TRADING_DAYS)
+                    BOTTOM_ZONE_PCT, MIN_TRADING_DAYS, MAX_POSITION_PCT)
 
 INVESTOR_COLS = ["개인", "외국인", "투신", "사모펀드", "연기금"]
 
@@ -52,9 +52,9 @@ def load_trend_data() -> pd.DataFrame:
 
 
 # ═══════════════ 핵심 지표 계산 ═══════════════
-def compute_metrics(df: pd.DataFrame) -> pd.DataFrame:
+def compute_metrics(df: pd.DataFrame, days: int = INSIGHT_DAYS) -> pd.DataFrame:
     all_days = sorted(df["날짜"].unique())
-    recent = all_days[-INSIGHT_DAYS:]
+    recent = all_days[-days:]
     latest = all_days[-1]
 
     # ── 주가 위치 (50일 범위 내 백분위: 0=바닥, 100=천장) ──
@@ -82,9 +82,10 @@ def compute_metrics(df: pd.DataFrame) -> pd.DataFrame:
         사모매수일=("사모펀드", lambda s: int((s > 0).sum())),
         개인매도일=("개인", lambda s: int((s < 0).sum())),
         데이터일수=("날짜", "nunique"),
+        연기금매수일=("연기금", lambda s: int((s > 0).sum())),
     ).reset_index()
 
-    g = g[g["데이터일수"] >= MIN_TRADING_DAYS]
+    g = g[g["데이터일수"] >= min(MIN_TRADING_DAYS, days)]
     g["현재가"] = g["종목명"].map(lambda n: pos.get(n, {}).get("현재가", 0))
     g["가격위치"] = g["종목명"].map(lambda n: pos.get(n, {}).get("가격위치", 50.0))
     g = g[g["현재가"] > 0]
@@ -92,8 +93,10 @@ def compute_metrics(df: pd.DataFrame) -> pd.DataFrame:
     g["스마트머니수량"] = g["외국인"] + g["투신"] + g["사모"]
     g["스마트머니금액억"] = g["스마트머니수량"] * g["현재가"] / 1e8
     g["개인금액억"] = g["개인"] * g["현재가"] / 1e8
-    g["꾸준함점수"] = (g["외인매수일"] + g["투신매수일"]
-                    + g["사모매수일"] + g["개인매도일"])  # 최대 40
+    g["꾸준함점수"] = (g["외인매수일"] + g["투신매수일"] + g["사모매수일"] + g["개인매도일"])  # 최대 40
+    g["기관수량"] = g["연기금"] + g["투신"] + g["사모"]
+    g["기관금액억"] = g["기관수량"] * g["현재가"] / 1e8
+    g["기관매수일"] = g["연기금매수일"] + g["투신매수일"] + g["사모매수일"]
     return g, recent[0], latest
 
 
@@ -139,9 +142,21 @@ def find_reversal_signals(df: pd.DataFrame, col: str = "연기금") -> dict:
 
     return {"sell_to_buy": sell_to_buy, "buy_to_sell": buy_to_sell, "latest_day": latest_day}
     
-
+def _inst_rank(df: pd.DataFrame) -> pd.DataFrame:
+    """기관(연기금+투신+사모) 매집 종합점수: 저위치 40 + 매수금액 35 + 매수지속 25"""
+    if df.empty:
+        return df
+    df = df.copy()
+    df["종합점수"] = (
+        (1 - df["가격위치"].rank(pct=True)) * 60
+        + df["기관금액억"].rank(pct=True) * 25
+        + df["기관매수일"].rank(pct=True) * 15
+    )
+    return df.sort_values("종합점수", ascending=False)
+    
 # ═══════════════ 시그널 추출 ═══════════════
-def extract_signals(g: pd.DataFrame) -> dict:       
+def extract_signals(g: pd.DataFrame) -> dict:    
+    g["위치구간"] = (g["가격위치"] // 10).astype(int)
     # 0. 연기금 순매수/순매도 TOP — 수량이 아닌 금액(종가×수량) 기준
     #    (저가주는 수량이 부풀려 보이고 고가주는 축소돼 보이는 왜곡 방지)
     g["연기금금액억"] = g["연기금"] * g["현재가"] / 1e8
@@ -152,38 +167,37 @@ def extract_signals(g: pd.DataFrame) -> dict:
     triple_bottom = g[
         (g["외국인"] > 0) & (g["투신"] > 0) & (g["사모"] > 0)
         & (g["개인"] < 0) & (g["가격위치"] < BOTTOM_ZONE_PCT)
-    ].sort_values("스마트머니금액억", ascending=False)
+    ].sort_values(["위치구간", "스마트머니금액억"], ascending=[True, False])
 
     # 2. 트리플 매집 (가격 위치 무관)
     triple_all = g[
         (g["외국인"] > 0) & (g["투신"] > 0) & (g["사모"] > 0) & (g["개인"] < 0)
-        & (g["꾸준함점수"] > 5)
-    ].sort_values("가격위치", ascending=True)
+        & (g["꾸준함점수"] > 5) & (g["가격위치"] < MAX_POSITION_PCT)
+    ].sort_values(["위치구간", "스마트머니금액억"], ascending=[True, False])
 
     # 3. 쌍끌이 + 바닥권
     double_base = g[
         (g["외국인"] > 0) & ((g["투신"] > 0) | (g["사모"] > 0))
-        & (g["개인"] < 0)
+        & (g["개인"] < 0) & (g["가격위치"] < MAX_POSITION_PCT)
         & ~g["종목명"].isin(triple_all["종목명"])
     ]
-    double_strict = double_base[double_base["가격위치"] < BOTTOM_ZONE_PCT] \
-        .sort_values("꾸준함점수", ascending=False)
-    if len(double_strict) < 10:
-        double_fill = double_base[~double_base["종목명"].isin(double_strict["종목명"])] \
-            .sort_values("가격위치", ascending=True)
-        double_bottom = pd.concat([double_strict, double_fill]).head(10)
-    else:
-        double_bottom = double_strict.head(10)
+    double_bottom = double_base.sort_values(["위치구간", "스마트머니금액억"], ascending=[True, False])
 
     # 4. 꾸준함 상위 (일관성 랭킹)
     steady = g[
         (g["스마트머니수량"] > 0) & (g["개인"] < 0) & (g["꾸준함점수"] > 5)
-    ].sort_values("가격위치", ascending=True)
+    ].sort_values(["꾸준함점수", "가격위치"], ascending=[False, True])
 
     # 5. 설거지 경보
     danger = g[
         (g["개인"] > 0) & (g["스마트머니수량"] < 0)
     ].sort_values("개인금액억", ascending=False)
+    
+    # 6. 기관(연기금·투신·사모) 매집 + 저위치 종합점수 TOP10
+    inst_cnt = ((g["연기금"] > 0).astype(int) + (g["투신"] > 0).astype(int)
+                + (g["사모"] > 0).astype(int))
+    inst_low = _inst_rank(g[(inst_cnt >= 2) & (g["기관수량"] > 0)
+                            & (g["가격위치"] < MAX_POSITION_PCT)]).head(10)
 
     return {
         "pension_buy": pension_buy,
@@ -193,6 +207,7 @@ def extract_signals(g: pd.DataFrame) -> dict:
         "double_bottom": double_bottom,
         "steady": steady.head(10),
         "danger": danger.head(8),
+        "inst_low": inst_low,
     }
 
 
@@ -224,15 +239,19 @@ def format_insight(signals: dict, day_from: int, day_to: int) -> str:
             t += f"> {i}. *{r['종목명'][:6]}* {r['종가']:,.0f}원 ({_fmt_amt(r['연기금금액억'])}, {r['연기금']:+,.0f}주))\n"
         t += "\n"
 
-    t += f"🏦 *연기금 5일({day_from}~{day_to}) 순매수 TOP* (금액 기준)\n"
-    for i, (_, r) in enumerate(signals["pension_buy"].iterrows(), 1):
-        t += (f"> {i}. *{r['종목명'][:6]}* {r['현재가']:,.0f}원 "
-              f"({_fmt_amt(r['연기금금액억'])}, {r['연기금']:+,.0f}주)\n")
+    t += "⚡ *연기금 평소 대비 급증* (오늘 순매수 ÷ 그 종목 직전 20일 평소 하루 규모)\n"
+    for i, (_, r) in enumerate(signals["surge_buy"].iterrows(), 1):
+        t += _fmt_surge(i, r)
+    t += "\n⚡ *연기금 평소 대비 급증 — 매도*\n"
+    for i, (_, r) in enumerate(signals["surge_sell"].iterrows(), 1):
+        t += _fmt_surge(i, r)
 
-    t += f"\n\n🏦 *연기금 5일({day_from}~{day_to}) 순매도 TOP* (금액 기준)\n"
-    for i, (_, r) in enumerate(signals["pension_sell"].iterrows(), 1):
-        t += (f"> {i}. *{r['종목명'][:6]}* {r['현재가']:,.0f}원 "
-              f"({_fmt_amt(r['연기금금액억'])}, {r['연기금']:+,.0f}주)\n")
+    t += f"\n🏦 *연기금 5일 순매수 TOP — 일별 흐름* ({day_from}~{day_to}, 억원, 과거→오늘)\n"
+    for i, x in enumerate(signals["flow_buy"], 1):
+        t += _fmt_flow(i, x)
+    t += "\n🏦 *연기금 5일 순매도 TOP — 일별 흐름*\n"
+    for i, x in enumerate(signals["flow_sell"], 1):
+        t += _fmt_flow(i, x, sell=True)
 
     rev = signals.get("pension_reversal", {})
     if rev:
@@ -250,17 +269,23 @@ def format_insight(signals: dict, day_from: int, day_to: int) -> str:
                 t += (f"  > {i}. *{r['종목명'][:6]}* {r['현재가']:,.0f}원 "
                       f"(직전 {_fmt_amt(r['직전금액억'])} → 오늘 {_fmt_amt(r['오늘금액억'])})\n")
 
+    t += "\n\n🏛️ *기관 매집 + 저위치 TOP 10* (연기금·투신·사모 / 위치·금액·지속 종합)\n"
+    for i, (_, r) in enumerate(signals["inst_low"].iterrows(), 1):
+        t += (f"> {i}. *{r['종목명'][:6]}* {r['현재가']:,.0f}원 "
+              f"(위치 {r['가격위치']:.0f}% | 기관 {_fmt_amt(r['기관금액억'])} "
+              f"| 지속 {r['기관매수일']:.0f}/15 | 점수 {r['종합점수']:.0f})\n")
+              
     t += "\n\n🎯 *트리플 매집 + 바닥권* (외인·투신·사모 동시 순매수, 개인 투매)\n"
     
     
     for i, (_, r) in enumerate(signals["triple_bottom"].iterrows(), 1):
         t += _fmt_row(i, r)
 
-    t += "\n🐋 *트리플 매집 전체 TOP 10*\n"
+    t += f"\n🐋 *트리플 매집 TOP 10* (위치 {MAX_POSITION_PCT}% 미만)\n"
     for i, (_, r) in enumerate(signals["triple_all"].iterrows(), 1):
         t += _fmt_row(i, r)
 
-    t += "\n🦅 *쌍끌이 + 바닥권* (외인 + 투신 or 사모)\n"
+    t += f"\n🦅 *쌍끌이 + 바닥권* (외인 + 투신 or 사모, 위치 {MAX_POSITION_PCT}% 미만)\n"
     for i, (_, r) in enumerate(signals["double_bottom"].iterrows(), 1):
         t += _fmt_row(i, r)
 
@@ -295,13 +320,143 @@ def log_pension_signals(signals: dict, day_to: int):
         f.writelines(lines)
     print(f"📝 {fname}에 연기금 TOP8 기록 완료")
 
+def _flow_table(df, top, days=INSIGHT_DAYS):
+    """top(5일 누적 TOP)의 종목별 일별 연기금 순매수금액(억) 흐름. 오래된 날 → 오늘 순."""
+    recent = sorted(df["날짜"].unique())[-days:]
+    d = df[df["날짜"].isin(recent) & df["종목명"].isin(top["종목명"])].copy()
+    d["억"] = d["연기금"] * d["종가"] / 1e8
+    m = (d.pivot_table(index="종목명", columns="날짜", values="억", aggfunc="sum")
+          .reindex(columns=recent).fillna(0))
+    out = []
+    for _, r in top.iterrows():
+        s = m.loc[r["종목명"]].tolist() if r["종목명"] in m.index else [0] * len(recent)
+        out.append({"종목명": r["종목명"], "현재가": r["현재가"], "합": sum(s), "흐름": s})
+    return out
 
+
+def _fmt_flow(rank, x, sell=False) -> str:
+    s, tot = x["흐름"], x["합"]
+    share = (s[-1] / tot) if tot else 0
+    hit = sum(1 for v in s if (v < 0 if sell else v > 0))
+    tag = " ⚡전일 집중" if share >= 0.6 else (" 🔁 꾸준" if hit >= 4 else "")
+    flow = " → ".join(f"{v:+.0f}" for v in s)
+    return (f"> {rank}. *{x['종목명'][:6]}* {x['현재가']:,.0f}원 | 5일 {tot:+,.0f}억{tag}\n"
+            f"    {flow}\n")
+
+
+def compute_pension_surge(df, base_days=20, min_won=5e8, min_base_won=1e8, top=8):
+    """오늘 연기금 순매수/순매도가 '그 종목의 평소 연기금 거래 규모' 대비 몇 배인지."""
+    days = sorted(df["날짜"].unique())
+    if len(days) < 6:
+        return pd.DataFrame(), pd.DataFrame()
+    latest = days[-1]
+    base_range = days[-(base_days + 1):-1]          # 오늘 제외 직전 N거래일
+    d = df.copy()
+    d["금액"] = d["연기금"] * d["종가"]
+    base = (d[d["날짜"].isin(base_range)].groupby("종목명")["금액"]
+            .apply(lambda s: s.abs().mean()))
+    today = d[d["날짜"] == latest].set_index("종목명")[["금액", "종가"]]
+    r = today.join(base.rename("평소"), how="inner")
+    r = r[r["평소"] >= min_base_won]
+    r["배수"] = r["금액"].abs() / r["평소"]
+    r["오늘억"] = r["금액"] / 1e8
+    r["평소억"] = r["평소"] / 1e8
+    r = r.reset_index().rename(columns={"종가": "현재가"})
+    buy = r[r["금액"] >= min_won].sort_values("배수", ascending=False).head(top)
+    sell = r[r["금액"] <= -min_won].sort_values("배수", ascending=False).head(top)
+    return buy, sell
+
+
+def _fmt_surge(rank, r) -> str:
+    return (f"> {rank}. *{r['종목명'][:6]}* {r['현재가']:,.0f}원 "
+            f"(오늘 {r['오늘억']:+,.0f}억 | 평소 하루 {r['평소억']:,.0f}억의 {r['배수']:.1f}배)\n")
+
+def build_llm_table(df: pd.DataFrame, g: pd.DataFrame, signals: dict, max_rows: int = 28) -> str:
+    """LLM 해석용 '종목별 통합표' — 연기금·투신·사모(기관) → 외국인 → 개인 순으로 한눈에 보이게.
+    후보: 연기금 1일/5일 TOP(매수·매도), 반전 종목, 트리플·쌍끌이·기관매집·설거지 리스트에 오른 종목.
+    금액은 '일별 수량 × 그날 종가'의 합(억원) — 리포트의 '일별 흐름' 줄과 같은 방식이라 숫자가 서로 일치한다.
+    연기금1·2·3일은 최근 거래일부터 거꾸로 누적, 나머지는 INSIGHT_DAYS 거래일 누적."""
+    names = set()
+
+    def add(frame):
+        if frame is not None and len(frame):
+            names.update(frame["종목명"])
+
+    for k in ("pension_buy", "pension_sell", "triple_bottom", "triple_all",
+              "double_bottom", "inst_low", "danger"):
+        add(signals.get(k))
+    p1 = signals.get("pension_1day") or {}
+    add(p1.get("buy"))
+    add(p1.get("sell"))
+    rev = signals.get("pension_reversal") or {}
+    rev_up = set(rev["sell_to_buy"]["종목명"]) if rev.get("sell_to_buy") is not None and len(rev["sell_to_buy"]) else set()
+    rev_dn = set(rev["buy_to_sell"]["종목명"]) if rev.get("buy_to_sell") is not None and len(rev["buy_to_sell"]) else set()
+    names |= rev_up | rev_dn
+
+    win = sorted(df["날짜"].unique())[-INSIGHT_DAYS:]
+    sub = df[df["날짜"].isin(win)].copy()
+    cols = ["연기금", "투신", "사모펀드", "외국인", "개인"]
+    for c in cols:
+        sub[c + "억"] = sub[c] * sub["종가"] / 1e8
+    amt = sub.groupby("종목명")[[c + "억" for c in cols]].sum()                  # 5일 누적(일별 합)
+    pens = (sub.pivot_table(index="종목명", columns="날짜", values="연기금억", aggfunc="sum")
+               .reindex(columns=win).fillna(0))                                   # 열: 오래된 날 → 최근 거래일
+    sgn = lambda v: f"{int(round(v)):+d}"
+
+    rows = []
+    for _, r in g[g["종목명"].isin(names)].iterrows():
+        n = r["종목명"]
+        if n not in amt.index:
+            continue
+        a = amt.loc[n]
+        pn, tr, pe, fo, ind = a["연기금억"], a["투신억"], a["사모펀드억"], a["외국인억"], a["개인억"]
+        prow = pens.loc[n]
+        p_day, p_2d, p_3d = prow.iloc[-1], prow.iloc[-2:].sum(), prow.iloc[-3:].sum()
+        inst_buy = sum(x > 0 for x in (pn, tr, pe))
+        tags = []
+        if inst_buy == 3:
+            tags.append("기관3주체매수")
+        elif inst_buy == 2:
+            tags.append("기관2주체매수")
+        if pn < 0 and tr < 0 and pe < 0:
+            tags.append("기관3주체매도")
+        if n in rev_up:
+            tags.append("연기금반전매수")
+        if n in rev_dn:
+            tags.append("연기금반전매도")
+        tags.append("외인매수" if fo > 0 else "외인매도")
+        tags.append("개인매도" if ind < 0 else "개인매수")
+        if r["가격위치"] < 40:
+            tags.append("저위치")
+        elif r["가격위치"] >= 80:
+            tags.append("고위치")
+        rows.append({"종목명": n[:8], "현재가": f"{r['현재가']:,.0f}", "위치%": f"{r['가격위치']:.0f}",
+                     "연기금1일": sgn(p_day), "연기금2일": sgn(p_2d), "연기금3일": sgn(p_3d),
+                     "연기금5일": sgn(pn), "투신5일": sgn(tr), "사모5일": sgn(pe),
+                     "외인5일": sgn(fo), "개인5일": sgn(ind),
+                     "태그": ",".join(tags), "_s": abs(pn) + abs(p_day)})
+    rows.sort(key=lambda x: x["_s"], reverse=True)
+    out = pd.DataFrame(rows[:max_rows]).drop(columns="_s")
+    head = (f"[종목별 통합표 — 연기금·투신·사모(기관) → 외국인 → 개인 순 | 단위 억원(일별 수량×그날 종가의 합), "
+            f"'연기금1·2·3일'=최근 거래일부터 거꾸로 누적, 나머지={INSIGHT_DAYS}거래일 누적, 연기금 규모순 상위 {len(out)}종목]\n")
+    return head + (out.to_string(index=False) if len(out) else "(해당 종목 없음)")
+    
 def build_insight() -> tuple[str, str]:
     df = load_trend_data()
     g, day_from, day_to = compute_metrics(df)
     signals = extract_signals(g)
     signals["pension_1day"] = compute_pension_1day(df)
     signals["day_to"] = day_to
+    
+    for n in (2, 3):
+        gn, _, _ = compute_metrics(df, days=n)
+        gn["연기금금액억"] = gn["연기금"] * gn["현재가"] / 1e8
+        signals[f"pension_buy_{n}d"] = gn[gn["연기금"] > 0].sort_values("연기금금액억", ascending=False).head(8)
+        signals[f"pension_sell_{n}d"] = gn[gn["연기금"] < 0].sort_values("연기금금액억", ascending=True).head(8)
+
+    signals["flow_buy"] = _flow_table(df, signals["pension_buy"])
+    signals["flow_sell"] = _flow_table(df, signals["pension_sell"])
+    signals["surge_buy"], signals["surge_sell"] = compute_pension_surge(df)
 
     reversal = find_reversal_signals(df, col="연기금")
     # 연기금 순매수 TOP + 순매도 TOP에 이미 올라온 종목으로만 반전 신호 제한
@@ -323,6 +478,7 @@ def build_insight() -> tuple[str, str]:
 
     # Claude 해석용 원자료 (상위 종목만 압축)
     raw = f"분석기간: {day_from}~{day_to} ({INSIGHT_DAYS}거래일 누적, 단위:주/억원)\n\n"
+    raw += build_llm_table(df, g, signals) + "\n\n"        # ← 추가
     raw += "[연기금 순매수 TOP]\n" + signals["pension_buy"][
         ["종목명", "현재가", "연기금"]].to_string(index=False) + "\n\n"
     raw += "[연기금 순매도 TOP]\n" + signals["pension_sell"][

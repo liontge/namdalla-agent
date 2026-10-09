@@ -464,11 +464,6 @@ class Kiwoom(QAxWidget):
         """장 마감 후 일일 수집: 종목 갱신 → 대량체결 → 투자자 수급"""
         if not is_market_open():
             print(f"⏸️ {self.today} 휴장일 — 데이터 수집 건너뜀")
-            try:
-                from telegram_notify import send_telegram
-                send_telegram(f"⏸️ [{self.today}] 오늘은 휴장일 — 수집 스킵")
-            except Exception:
-                pass
             sys.exit(0)
 
         if not os.path.exists(f"code_{self.today}.txt"):
@@ -482,7 +477,7 @@ class Kiwoom(QAxWidget):
         time.sleep(TR_SLEEP_FAST)
         self.collect_investor_trend()
 
-        self._notify_collect_done()
+        #self._notify_collect_done()
         sys.exit(0)
 
     def _notify_collect_done(self):

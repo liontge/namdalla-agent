@@ -28,6 +28,7 @@ from telegram_notify import send_telegram
 
 import db
 import config
+import json
 from intraday_kiwoom import IntradayKiwoom
 from market_calendar import is_market_open
 
@@ -163,10 +164,12 @@ def collect_session(session_label: str):
                             and pension_today >= REVERSAL_THRESHOLD_WON)
         trust_reversal = (prior["trust_won"] < 0
                           and trust_today >= REVERSAL_THRESHOLD_WON)
+        trust_surge = (prior["trust_won"] >= 0
+                       and trust_today >= REVERSAL_THRESHOLD_WON)
         foreigner_reversal = (prior["foreigner_won"] > 0
                               and foreigner_today <= -REVERSAL_THRESHOLD_WON)
 
-        if not (pension_reversal or trust_reversal or foreigner_reversal):
+        if not (pension_reversal or trust_reversal or trust_surge or foreigner_reversal):
             continue
 
         ob = kiwoom.get_order_book_imbalance(code)
@@ -222,14 +225,25 @@ def _log_signal(signal: dict):
     fname = f"follow_trade_log_{datetime.now().strftime('%Y%m%d')}.txt"
     with open(fname, "a", encoding="utf-8") as f:
         f.write(line + "\n")
+        
+    with open(f"follow_signals_{datetime.now().strftime('%Y%m%d')}.jsonl", "a",
+              encoding="utf-8") as f:
+        f.write(json.dumps(signal, ensure_ascii=False) + "\n")
 
-
+def _load_today_signals() -> list:
+    fname = f"follow_signals_{datetime.now().strftime('%Y%m%d')}.jsonl"
+    if not os.path.exists(fname):
+        return []
+    with open(fname, "r", encoding="utf-8") as f:
+        return [json.loads(l) for l in f if l.strip()]
+        
 def send_daily_summary():
-    if not today_signals:
+    signals = _load_today_signals()
+    if not signals:
         text = f"📡 *추종매매 신호 요약 ({date.today()})*\n오늘 발생한 신호가 없습니다."
     else:
-        sorted_signals = sorted(today_signals, key=lambda s: s["priority"])
-        lines = [f"📡 *추종매매 신호 요약 ({date.today()})* — 총 {len(today_signals)}건\n"]
+        sorted_signals = sorted(signals, key=lambda s: s["priority"])
+        lines = [f"📡 *추종매매 신호 요약 ({date.today()})* — 총 {len(signals)}건\n"]
         for s in sorted_signals:
             lines.append(f"> {s['session']} {s['name']} | {s['action']} | {s['sentiment']} | "
                          f"이격도(5일{s['dev5']}%/20일{s['dev20']}%)")
@@ -239,16 +253,6 @@ def send_daily_summary():
 
     print("🏁 오늘 수집/알림 끝 — 프로세스 종료")
     sys.exit(0)
-
-def _log_snapshot(session, code, name, pension_won, foreigner_won):
-    """신호 여부와 무관하게 매 세션 전체 스냅샷을 CSV로 남김 (인사이트용)"""
-    fname = f"follow_snapshot_{datetime.now().strftime('%Y%m%d')}.csv"
-    is_new = not os.path.exists(fname)
-    with open(fname, "a", encoding="utf-8") as f:
-        if is_new:
-            f.write("session,time,code,name,pension_won,foreigner_won\n")
-        f.write(f"{session},{datetime.now().strftime('%H:%M:%S')},{code},{name},"
-               f"{pension_won},{foreigner_won}\n")
 
 def _log_snapshot(session, code, name, pension_won, trust_won, foreigner_won):
     """신호 여부와 무관하게 매 세션 전체 스냅샷을 CSV로 남김 (인사이트/복기용)"""
