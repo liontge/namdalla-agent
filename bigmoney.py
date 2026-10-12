@@ -15,12 +15,8 @@ investor_trend(insight.py)는 "누가"(외국인/기관/개인) 샀는지 알지
    나중에 데이터가 3년치가 쌓이면 자동으로 3년 추세가 됩니다.
    (다음 단계로 DB/로그파일 이관 시에도 이 계산 로직은 그대로 재사용 가능)
 """
-import io
-import requests
 import pandas as pd
-
-from config import (SPREADSHEET_ID, GID_LOG,
-                    BIGMONEY_RECENT_DAYS, BIGMONEY_TOP_N, BIGMONEY_MIN_DAYS)
+from config import (BIGMONEY_RECENT_DAYS, BIGMONEY_TOP_N, BIGMONEY_MIN_DAYS)
 
 BUCKET_LABELS = ["5억이하", "10억이하", "20억이하", "50억이하", "50억초과"]
 
@@ -143,5 +139,5 @@ def build_bigmoney_insight() -> tuple[str, str]:
 
 
 if __name__ == "__main__":
-    text, raw = build_bigmoney_insight()
+    text, raw, _ = build_bigmoney_insight()
     print(text)

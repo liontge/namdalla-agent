@@ -21,16 +21,13 @@ opt10059(종목별투자자기관별요청)의 공식 입력 필드명은
 import sys
 import os
 import time
-import gspread
 
 from PyQt5.QAxContainer import QAxWidget
 from PyQt5.QtCore import QEventLoop, QTimer
 from datetime import datetime
 
 import config
-from config import (SCREEN_NO, SCREEN_TREND, TR_SLEEP, TR_SLEEP_FAST,
-                    EXCLUDE_KEYWORDS, EXCLUDE_CODES, ESSENTIAL_CODES,
-                    SPREADSHEET_ID, GOOGLE_CREDS)
+from config import (SCREEN_NO, SCREEN_TREND, TR_SLEEP, TR_SLEEP_FAST, EXCLUDE_KEYWORDS, EXCLUDE_CODES, ESSENTIAL_CODES)
 from market_calendar import is_market_open
 
 # 체결금액 구간 정의: (라벨, 하한 초과, 상한 이하)
@@ -424,35 +421,6 @@ class Kiwoom(QAxWidget):
     def _disconnect_screen(self, scrno):
         self.dynamicCall("DisconnectRealData(QString)", scrno)
 
-    # ═══════════════ 구글 시트 ═══════════════
-    HEADERS = {
-        "log": ["날짜", "종목코드", "종목명", "종가"] + [
-            f"{lb}{sd}{m}" for lb, _, _ in BUCKETS if lb != "1억이하"
-            for sd in ("매수", "매도") for m in ("평균", "수량", "건수")],
-        "accnt": ["날짜", "종목코드", "종목명", "종가"] + [
-            f"{lb}{sd}{m}" for lb, _, _ in BUCKETS
-            for sd in ("매수", "매도") for m in ("평균", "수량", "건수")],
-        "investor_trend": ["날짜", "종목코드", "종목명", "종가",
-                           "개인", "외국인", "투신", "사모펀드", "연기금"],
-    }
-
-    def save_to_sheet(self, sheet_name, data):
-        try:
-            gc = gspread.service_account(filename=GOOGLE_CREDS)
-            ss = gc.open_by_key(SPREADSHEET_ID)
-            try:
-                ws = ss.worksheet(sheet_name)
-            except gspread.exceptions.WorksheetNotFound:
-                ws = ss.add_worksheet(title=sheet_name, rows=100, cols=40)
-                headers = self.HEADERS.get(sheet_name)
-                if headers:
-                    ws.append_row(headers, value_input_option="USER_ENTERED")
-
-            row = data if isinstance(data, list) else data.strip().split(",")
-            ws.append_row(row, value_input_option="USER_ENTERED")
-        except Exception as e:
-            print(f"시트 '{sheet_name}' 저장 오류: {e}")
-
     # ═══════════════ 로깅 ═══════════════
     def _log_conclusion(self, msg):
         print(msg)
@@ -477,12 +445,4 @@ class Kiwoom(QAxWidget):
         time.sleep(TR_SLEEP_FAST)
         self.collect_investor_trend()
 
-        #self._notify_collect_done()
         sys.exit(0)
-
-    def _notify_collect_done(self):
-        try:
-            from telegram_notify import send_telegram
-            send_telegram(f"✅ [{self.today}] 대량체결+투자자수급 수집 완료 ({now_str()})")
-        except Exception as e:
-            print(f"⚠️ 수집완료 텔레그램 알림 실패: {e}")

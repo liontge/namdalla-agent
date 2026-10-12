@@ -23,23 +23,19 @@ import time
 from datetime import datetime, date
 
 from PyQt5.QtWidgets import QApplication
-#from slack_sdk import WebClient
 from telegram_notify import send_telegram
 
 import db
-import config
 import json
 from intraday_kiwoom import IntradayKiwoom
 from market_calendar import is_market_open
 
 # ── 파라미터 (필요시 조정) ──────────────────────────
-COLLECT_TIMES = ["09:33", "10:03", "11:33", "13:33", "14:33"]
 TREND_LOOKBACK_DAYS = 5              # 기존 investor_trend에서 "직전 추세" 볼 기간
 REVERSAL_THRESHOLD_WON = 500_000_000 # 잠정 순매수 "금액"이 이 이상이면 대량으로 간주 (5억원)
 OPT10063_UNIT = 1_000_000            # opt10063 금액 필드는 "백만원" 단위로 옴
 
 kiwoom: IntradayKiwoom | None = None
-today_signals: list[dict] = []
 
 def _ma_deviation(code: str, current_price: int) -> dict:
     """Supabase investor_trend의 과거 종가로 5일선/20일선 이격도 계산
@@ -199,7 +195,6 @@ def collect_session(session_label: str):
             "time": datetime.now().strftime("%H:%M:%S"),
             "dev5": ma["dev5"], "dev20": ma["dev20"],   # ← 추가
         }
-        today_signals.append(signal)
         _log_signal(signal)
         
         if pension_reversal:

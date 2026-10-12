@@ -12,18 +12,14 @@
 """
 import requests
 from datetime import datetime
-#from slack_sdk import WebClient
-from telegram_notify import send_telegram
 
 import config
-#from config import (CLAUDE_API_KEY, SLACK_TOKEN, SLACK_CHANNEL)
 from telegram_notify import send_telegram
 from config import CLAUDE_API_KEY
 from google import genai
 from google.genai import types
 from insight import build_insight
 from bigmoney import build_bigmoney_insight
-from datetime import datetime, timedelta
 from market_calendar import is_market_open
 
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
@@ -130,38 +126,6 @@ def _build_prompt(today: str, raw_data: str, raw_bigmoney: str) -> str:
 - 이모지는 위 구성의 제목에만 쓰고, 항목은 - 로 시작하는 세로 목록으로 씁니다.
 - 전체 길이는 1,500자 이내.
 """
-
-def _build_weekend_prompt(today: str, next_day: str) -> str:
-    return f"""당신은 매일 아침 수급 데이터 기반 시황 브리핑을 발행하는 애널리스트 '남달라'입니다. 오늘은 {today}입니다.
-휴장 동안 있었던 일을 정리해서, 형님들이 다음 영업일 장 대응에 참고할 브리핑을 작성하세요. 독자를 지칭할 땐 "형님들"이라는 표현을 자연스럽게 쓰세요.
-
-[절대 원칙 — 신뢰성]
-1. 웹검색으로 확인한 내용만 사실로 서술합니다. 검색 결과에 없는 수치·날짜·기업명은 쓰지 않습니다.
-2. 확인되지 않았거나 상충하는 정보는 "확인 필요" 또는 "추정"으로 명시합니다.
-3. 언급하는 사건/기업은 반드시 실존해야 하며, 확인된 것만 씁니다.
-4. 예측이 아닌 관찰과 대응 포인트를 제공합니다. 최종 판단은 투자자 본인의 몫입니다.
-5. 이 리포트는 다수의 구독자에게 동일하게 발송되며 개인별 투자 성향·자금 상황을 반영하지 않습니다. 최종 투자 판단과 그에 따른 책임은 형님들 각자에게 있습니다.
-
-[섹션 구성]
-
-🌍 **휴장 동안 있었던 주요 이슈** (웹검색 필수)
-- 지정학적 이슈(분쟁, 제재, 군사행동 등), 주요국 정책 발표, 중요 경제지표·실적 발표 등
-- 각 이슈가 확인된 사실인지, 아직 진행 중/불확실한 사안인지 구분해서 서술
-- 이슈별로 국내·글로벌 증시에 어떤 영향을 줄 수 있는지 한 줄씩 코멘트
-
-🇰🇷 **다음 영업일 장 대응 포인트**
-- 위 이슈 중 다음 영업일 개장 직후 가장 먼저 주목해야 할 것 1~3개
-- 영향받을 수 있는 섹터가 있다면 언급 (실존 확인된 것만, 특정 종목 단정 추천은 금지)
-- 변동성이 커질 수 있는 신호가 있다면 짚어주되 "~할 가능성", "~로 보임" 같은 표현 사용
-
-📌 **한 줄 요약**
-- 다음 영업일 아침 가장 먼저 체크해야 할 것 하나만.
-
-[형식 규칙]
-- 슬랙 메시지용: 볼드(*텍스트*), 이모지 활용, 가로선/테이블 금지, 세로 리스트 구조.
-- 담백하고 직설적인 문체. 과장 표현 금지.
-"""
-
 
 def call_gemini(prompt: str) -> str | None:
     """Gemini 호출 — 모델 순차 폴백 (기존 main.py 로직 재사용)"""
@@ -336,24 +300,7 @@ def send_morning_report():
         #print(f"⏸️ 폐장일({datetime.now():%Y-%m-%d}) — 리포트를 보내지 않습니다")
         return
     today = datetime.now().strftime("%Y-%m-%d (%A)")
-    is_weekend = not is_market_open()   # 토/일 + 공휴일 = 비영업일
-    print(f"> 리포트 생성 시작: {datetime.now()} ({'휴장모드' if is_weekend else '평일모드'})")
-
-    if is_weekend:
-        prompt = _build_weekend_prompt(today, _next_market_day_label())
-        ai_text = _generate(prompt, search=True)
-        if not ai_text:
-            ai_text = "⚠️ 휴장 브리핑 생성 실패"
-
-        report = (
-            _model_header()
-            + ai_text
-            + "\n\n📰 *실시간 속보*\n"
-            + "• [연합인포맥스 실시간](https://news.einfomax.co.kr/news/articleList.html)\n"
-            + "• [뉴욕/해외시황](https://news.einfomax.co.kr/news/articleList.html?sc_section_code=S1N21)\n"
-        )
-        send_telegram(report)
-        return   # 휴장엔 여기서 종료 — 아래 평일 로직 실행 안 함
+    print(f"> 리포트 생성 시작: {datetime.now()}")
 
     pension_signals, bigmoney_signals = None, None
 
@@ -371,7 +318,6 @@ def send_morning_report():
         print(f"❌ 큰손 데이터 분석 실패: {e}")
         bigmoney_text, raw_bigmoney = "⚠️ 큰손 데이터 분석 실패 — 시트 연결 확인 필요", "데이터 없음"
 
-    comparison_text = ""
     if pension_signals and bigmoney_signals:
         try:
             from daily_log import save_daily_signal_log
@@ -379,16 +325,6 @@ def send_morning_report():
         except Exception as e:
             print(f"⚠️ daily_signal_log 저장 실패: {e}")
 
-        #try:
-        #    from trend import build_price_comparison
-        #    comparison_text = build_price_comparison(pension_signals, bigmoney_signals, days_ago=5)
-        #except Exception as e:
-        #    print(f"⚠️ 종가 추적 비교 실패: {e}")
-
-
-    # 2. Claude 시황 + 해석
-    #ai_text = call_claude(_build_prompt(today, raw_data, raw_bigmoney))
-    # 2. 시황 + 해석 (config.LLM_PROVIDER로 스위칭)
     prompt = _build_prompt(today, raw_data, raw_bigmoney)
     ai_text = _generate(prompt)
         
@@ -401,19 +337,12 @@ def send_morning_report():
         + ai_text
         + "\n\n" + insight_text
         + "\n\n" + bigmoney_text
-        + comparison_text
         + "\n\n📰 *실시간 속보*\n"
         + "• [연합인포맥스 실시간](https://news.einfomax.co.kr/news/articleList.html)\n"
         + "• [뉴욕/해외시황](https://news.einfomax.co.kr/news/articleList.html?sc_section_code=S1N21)\n"
     )
 
     send_telegram(report)
-
-def _next_market_day_label() -> str:
-    d = datetime.now().date() + timedelta(days=1)
-    while not is_market_open(d):
-        d += timedelta(days=1)
-    return f"{d.month}/{d.day}({'월화수목금토일'[d.weekday()]})"
 
 if __name__ == "__main__":
     send_morning_report()

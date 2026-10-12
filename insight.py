@@ -11,14 +11,10 @@
 
 수치는 전부 이 모듈이 계산하고, LLM(Claude)은 해석만 담당한다.
 """
-import io
-import os
 from datetime import datetime
-import requests
 import pandas as pd
 
-from config import (SPREADSHEET_ID, GID_TREND,
-                    INSIGHT_DAYS, PRICE_RANGE_DAYS,
+from config import (INSIGHT_DAYS, PRICE_RANGE_DAYS,
                     BOTTOM_ZONE_PCT, MIN_TRADING_DAYS, MAX_POSITION_PCT)
 
 INVESTOR_COLS = ["개인", "외국인", "투신", "사모펀드", "연기금"]
@@ -440,6 +436,43 @@ def build_llm_table(df: pd.DataFrame, g: pd.DataFrame, signals: dict, max_rows: 
     head = (f"[종목별 통합표 — 연기금·투신·사모(기관) → 외국인 → 개인 순 | 단위 억원(일별 수량×그날 종가의 합), "
             f"'연기금1·2·3일'=최근 거래일부터 거꾸로 누적, 나머지={INSIGHT_DAYS}거래일 누적, 연기금 규모순 상위 {len(out)}종목]\n")
     return head + (out.to_string(index=False) if len(out) else "(해당 종목 없음)")
+
+def build_flow_summary(df: pd.DataFrame) -> str:
+    """수집 종목 전체의 투자자별 순매수 금액 흐름 — 큰손(연기금·투신·사모)과 외국인·개인의 방향을 한눈에.
+    금액 = 일별 수량 × 그날 종가(억원). 코드로 계산한 값이라 LLM이 바꿀 수 없다."""
+    win = sorted(df["날짜"].unique())[-INSIGHT_DAYS:]
+    sub = df[df["날짜"].isin(win)].copy()
+    who = [("연기금", "연기금"), ("투신", "투신"), ("사모", "사모펀드"), ("외국인", "외국인"), ("개인", "개인")]
+    daily = {}
+    for label, col in who:
+        s = (sub[col] * sub["종가"] / 1e8).groupby(sub["날짜"]).sum().reindex(win).fillna(0)
+        daily[label] = s.tolist()
+    arrow = lambda v: "▲" if v > 0 else ("▼" if v < 0 else "–")
+    f0 = lambda v: f"{int(round(v)):+,d}"                      # '-0' 표기 방지
+
+    t = f"💸 *큰손 자금 흐름* (수집 {sub['종목명'].nunique()}종목 합계, 억원, 과거→최근 {len(win)}거래일)\n"
+    for label, _ in who:
+        v = daily[label]
+        t += f"• {label}  " + " → ".join(f0(x) for x in v) + f"  | 합계 {f0(sum(v))} {arrow(round(sum(v)))}\n"
+
+    inst = [a + b + c for a, b, c in zip(daily["연기금"], daily["투신"], daily["사모"])]
+    ind = daily["개인"]
+    inst_n, ind_n, fo_n = sum(inst), sum(ind), sum(daily["외국인"])
+
+    def verdict(i, p):   # i=기관(연기금+투신+사모) 합, p=개인 합
+        if i > 0 and p < 0:
+            return "기관 매수 ↔ 개인 매도 — 기관 주도의 손바뀜"
+        if i < 0 and p > 0:
+            return "기관 매도 ↔ 개인 매수 — 개인이 물량을 받아내는 중 (경계)"
+        if i > 0 and p > 0:
+            return "기관·개인 동반 매수 — 매수세가 넓게 퍼진 장"
+        return "기관·개인 동반 매도 — 자금이 빠지는 장"
+
+    t += (f"🧭 기관(연기금+투신+사모) {f0(inst_n)}억 {arrow(inst_n)} | 외국인 {f0(fo_n)}억 {arrow(fo_n)} "
+          f"| 개인 {f0(ind_n)}억 {arrow(ind_n)}\n")
+    t += f"→ {len(win)}일 기준: {verdict(inst_n, ind_n)}\n"
+    t += f"→ 최근 거래일: {verdict(inst[-1], ind[-1])}"
+    return t
     
 def build_insight() -> tuple[str, str]:
     df = load_trend_data()
@@ -499,6 +532,9 @@ def build_insight() -> tuple[str, str]:
         ["종목명", "현재가", "가격위치", "개인", "외국인", "투신", "사모",
          "개인금액억"]].to_string(index=False)
 
+    flow_text = build_flow_summary(df)                          # 큰손 자금 흐름 (코드로 계산)
+    insight_text = flow_text + "\n\n" + insight_text            # 텔레그램: AI 리포트 아래 맨 위에 표시
+    raw = flow_text.replace("*", "") + "\n\n" + raw             # LLM에도 전달 (맨 위)
     return insight_text, raw, signals
 
 def compute_pension_1day(df: pd.DataFrame) -> dict:

@@ -5,9 +5,6 @@ API 키는 같은 폴더의 .env 파일에 넣으세요 (이 파일 자체엔 �
 
     D:\\pythonTrading\\.env  (메모장으로 새로 만들면 됩니다)
     ─────────────────────────────
-    SLACK_TOKEN=xoxb-실제값
-    CLAUDE_API_KEY=sk-ant-실제값
-
 .env는 .gitignore에 넣어 절대 깃에 올리지 마세요.
 """
 import os
@@ -19,11 +16,7 @@ from dotenv import load_dotenv
 load_dotenv(override=True)
 
 # ── 인증 (.env에서 자동 로드) ────────────────
-SLACK_TOKEN       = os.getenv("SLACK_TOKEN", "")
-SLACK_CHANNEL     = os.getenv("SLACK_CHANNEL", "C0A83N7A90S")
-
 LLM_PROVIDER   = os.getenv("LLM_PROVIDER", "gemini")   # "claude" 또는 "gemini"
-CLAUDE_API_KEY    = os.getenv("CLAUDE_API_KEY", "")
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "")
 CLAUDE_API_KEY = os.getenv("CLAUDE_API_KEY", "")
@@ -46,11 +39,7 @@ CLAUDE_FAMILY = "haiku"               # "sonnet"으로 바꾸면 Sonnet 최신 �
 CLAUDE_MODEL  = "claude-haiku-5-5"
 CLAUDE_EFFORT = "low"
 
-# ── 구글 시트 ────────────────────────────────
-SPREADSHEET_ID    = "1otDhfW5tBU5Ic4OA6BWBPBLZ2YnVk-ZV7Z8BqPwKPmQ"
-GID_LOG           = "562450449"     # 큰손 체결 탭
-GID_TREND         = "1316081840"    # 투자자별 수급 탭
-GOOGLE_CREDS      = r"D:\pythonTrading\credentials.json"
+
 
 # ── 스케줄 ──────────────────────────────────
 TIME_MORNING_REPORT = "06:00"       # 아침 리포트

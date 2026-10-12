@@ -8,6 +8,7 @@
 """
 import sys
 import time
+import traceback
 from datetime import datetime
 
 import schedule
@@ -20,7 +21,11 @@ from archive_logs import archive_old_txt_logs
 
 kiwoom_agent: Kiwoom | None = None
 
-
+def _log_error(where: str):
+    """작업 스케줄러로 돌 때는 콘솔 출력이 사라지므로, 오류는 파일에도 남긴다"""
+    with open("error_log.txt", "a", encoding="utf-8") as f:
+        f.write(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {where}\n{traceback.format_exc()}\n")
+        
 def task_collect():
     """장 마감 후 데이터 수집"""
     if kiwoom_agent is None:
@@ -30,6 +35,7 @@ def task_collect():
         kiwoom_agent.run_daily()
     except Exception as e:
         print(f"❌ 데이터 수집 오류: {e}")
+        _log_error("run_daily")
 
 
 def task_report():
@@ -42,14 +48,8 @@ def task_report():
         send_morning_report()
     except Exception as e:
         print(f"❌ 리포트 오류: {e}")
+        _log_error("send_morning_report")
     sys.exit(0)
-
-
-def task_backfill(dates: list):
-    """과거 날짜 수급 백필 (수동 실행용)"""
-    if kiwoom_agent:
-        kiwoom_agent.backfill_trend(dates)
-
 
 if __name__ == "__main__":
     app = QApplication(sys.argv)
@@ -66,10 +66,6 @@ if __name__ == "__main__":
 
     print(f"\n[{datetime.now()}] 🤖 남달라 에이전트 가동")
     print("⚠️ 이 창을 닫지 마세요.\n")
-    
-    #테스트 중
-    #task_report()
-    #task_collect()
 
     while True:
         schedule.run_pending()

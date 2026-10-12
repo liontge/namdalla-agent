@@ -14,3 +14,8 @@ __pycache__/
 
 # 에디터/도구 설정
 .claude/
+
+*.jsonl
+*.bak
+*.bak2
+claude_spend.json
