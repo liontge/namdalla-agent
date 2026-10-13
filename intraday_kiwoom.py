@@ -125,7 +125,7 @@ class IntradayKiwoom(QAxWidget):
                         "금액": num("순매수금액"),
                         "수량": num("순매수수량"),
                         "증감": num("순매수증감"),
-                        "현재가": num("현재가"),
+                        "현재가": abs(num("현재가")),
                     }
                 self.tr_data[rqname] = result
                 print(f"   [{rqname}] {cnt}종목 수신 완료")

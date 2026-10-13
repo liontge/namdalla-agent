@@ -20,6 +20,7 @@
 import os
 import sys
 import time
+import traceback
 from datetime import datetime, date
 
 from PyQt5.QtWidgets import QApplication
@@ -100,6 +101,10 @@ def _is_market_hours() -> bool:
     close_t = now.replace(hour=15, minute=30, second=0, microsecond=0)
     return open_t <= now <= close_t
 
+def _log_error(where: str):
+    """작업 스케줄러로 돌 때는 콘솔 출력이 사라지므로, 오류는 파일에도 남긴다"""
+    with open("error_log.txt", "a", encoding="utf-8") as f:
+        f.write(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {where}\n{traceback.format_exc()}\n")
 
 def collect_session(session_label: str):
     if not _is_market_hours():
@@ -112,18 +117,19 @@ def collect_session(session_label: str):
         send_telegram(f"⚠️ [{session_label}] 종목 리스트 없음 — 수집 스킵됨")
         return
 
-    # 전체 시장 데이터 한 번씩만 받아옴 (연기금/외국인)
+    # 전체 시장 데이터 한 번씩만 받아옴 (연기금/투신/외국인)
     pension_all = kiwoom.get_intraday_investor_all("pension")
     trust_all = kiwoom.get_intraday_investor_all("trust")
     foreigner_all = kiwoom.get_intraday_investor_all("foreigner")
     print(f"   → 연기금 {len(pension_all)}종목, 투신 {len(trust_all)}종목, "
-         f"외국인 {len(foreigner_all)}종목 수신")
+          f"외국인 {len(foreigner_all)}종목 수신")
 
     if len(pension_all) == 0 and len(trust_all) == 0 and len(foreigner_all) == 0:
         send_telegram(f"⚠️ [{session_label}] opt10063 응답 0건 — 휴장일이거나 TR 실패 가능성")
-    
-    buyers = []
-    sellers = []
+        return
+
+    # ① 연기금 순매수 / 외국인 순매도 목록 (관심종목 내)
+    buyers, sellers = [], []
     for code, name in watch.items():
         pension_amt = pension_all.get(code, {}).get("금액", 0) * OPT10063_UNIT
         foreigner_amt = foreigner_all.get(code, {}).get("금액", 0) * OPT10063_UNIT
@@ -131,77 +137,94 @@ def collect_session(session_label: str):
             buyers.append((name, code, pension_amt))
         if foreigner_amt < 0:
             sellers.append((name, code, foreigner_amt))
+    buyers.sort(key=lambda x: x[2], reverse=True)
+    sellers.sort(key=lambda x: x[2])   # 매도금액이 가장 큰(가장 음수인) 순
 
-    if buyers:
-        buyers.sort(key=lambda x: x[2], reverse=True)
-        lines = [f"📈 *[{session_label}] 연기금 순매수 중인 종목* (관심종목 내)\n"]
-        for name, code, amt in buyers[:15]:
-            lines.append(f"> {name}({code}): {_fmt_won(amt)}")
-        send_telegram("\n".join(lines))
-
-    if sellers:
-        sellers.sort(key=lambda x: x[2])   # 매도금액이 가장 큰(가장 음수인) 순
-        lines = [f"📉 *[{session_label}] 외국인 순매도 중인 종목* (관심종목 내)\n"]
-        for name, code, amt in sellers[:15]:
-            lines.append(f"> {name}({code}): {_fmt_won(amt)}")
-        send_telegram("\n".join(lines))
-        
+    # ② 종목별 신호 계산 — 한 종목에서 오류가 나도 나머지는 계속 진행
+    reversal_alerts, errors = [], 0
     for code, name in watch.items():
-        pension_today = pension_all.get(code, {}).get("금액", 0) * OPT10063_UNIT
-        trust_today = trust_all.get(code, {}).get("금액", 0) * OPT10063_UNIT
-        foreigner_today = foreigner_all.get(code, {}).get("금액", 0) * OPT10063_UNIT
-        if pension_today == 0 and trust_today == 0 and foreigner_today == 0:
-            continue
-        _log_snapshot(session_label, code, name, pension_today, trust_today, foreigner_today)
-         
-        prior = _prior_trend_won(code)
+        try:
+            pension_today = pension_all.get(code, {}).get("금액", 0) * OPT10063_UNIT
+            trust_today = trust_all.get(code, {}).get("금액", 0) * OPT10063_UNIT
+            foreigner_today = foreigner_all.get(code, {}).get("금액", 0) * OPT10063_UNIT
+            if pension_today == 0 and trust_today == 0 and foreigner_today == 0:
+                continue
+            _log_snapshot(session_label, code, name, pension_today, trust_today, foreigner_today)
 
-        pension_reversal = (prior["pension_won"] < 0
-                            and pension_today >= REVERSAL_THRESHOLD_WON)
-        trust_reversal = (prior["trust_won"] < 0
-                          and trust_today >= REVERSAL_THRESHOLD_WON)
-        trust_surge = (prior["trust_won"] >= 0
-                       and trust_today >= REVERSAL_THRESHOLD_WON)
-        foreigner_reversal = (prior["foreigner_won"] > 0
-                              and foreigner_today <= -REVERSAL_THRESHOLD_WON)
+            prior = _prior_trend_won(code)
 
-        if not (pension_reversal or trust_reversal or trust_surge or foreigner_reversal):
-            continue
+            pension_reversal = (prior["pension_won"] < 0
+                                and pension_today >= REVERSAL_THRESHOLD_WON)
+            trust_reversal = (prior["trust_won"] < 0
+                              and trust_today >= REVERSAL_THRESHOLD_WON)
+            trust_surge = (prior["trust_won"] >= 0
+                           and trust_today >= REVERSAL_THRESHOLD_WON)
+            foreigner_reversal = (prior["foreigner_won"] > 0
+                                  and foreigner_today <= -REVERSAL_THRESHOLD_WON)
 
-        ob = kiwoom.get_order_book_imbalance(code)
-        time.sleep(0.3)
-        sentiment = ob["sentiment"] if ob else "확인불가"
-        
-        current_price = pension_all.get(code, {}).get("현재가", 0) or foreigner_all.get(code, {}).get("현재가", 0)  # ← 추가
-        ma = _ma_deviation(code, current_price) if current_price else {"dev5": None, "dev20": None}  # ← 추가
+            if not (pension_reversal or trust_reversal or trust_surge or foreigner_reversal):
+                continue
 
-        if pension_reversal and (trust_reversal or trust_surge):
-            action, priority = "🔥 추종매수(연기금+투신 동시)", 1
-        elif pension_reversal:
-            action, priority = "🔥 추종매수(연기금 반전)", 1
-        elif trust_reversal:
-            action, priority = "⚠️ 추종매수(투신 반전 — 참고용)", 2
-        elif trust_surge:
-            action, priority = "⚠️ 추종매수(투신 급증 — 참고용)", 2
-        else:
-            action, priority = "🔻 추종매도(외국인 반전)", 1
+            ob = kiwoom.get_order_book_imbalance(code)
+            time.sleep(0.3)
+            sentiment = ob["sentiment"] if ob else "확인불가"
 
-        signal = {
-            "session": session_label, "code": code, "name": name,
-            "action": action, "priority": priority, "sentiment": sentiment,
-            "prior_pension_won": prior["pension_won"], "today_pension_won": pension_today,
-            "prior_trust_won": prior["trust_won"], "today_trust_won": trust_today,
-            "prior_foreigner_won": prior["foreigner_won"], "today_foreigner_won": foreigner_today,
-            "time": datetime.now().strftime("%H:%M:%S"),
-            "dev5": ma["dev5"], "dev20": ma["dev20"],   # ← 추가
-        }
-        _log_signal(signal)
-        
-        if pension_reversal:
-            send_telegram(f"🚨 *연기금 반전 매수 감지* [{session_label}]\n"
-                          f"{name}({code}) | 매수세/매도세: {sentiment}\n"
-                          f"연기금: 직전 {_fmt_won(prior['pension_won'])} → 오늘 {_fmt_won(pension_today)}\n"
-                          f"이격도: 5일선 {ma['dev5']}% / 20일선 {ma['dev20']}%")
+            current_price = pension_all.get(code, {}).get("현재가", 0) or foreigner_all.get(code, {}).get("현재가", 0)
+            ma = _ma_deviation(code, current_price) if current_price else {"dev5": None, "dev20": None}
+
+            if pension_reversal and (trust_reversal or trust_surge):
+                action, priority = "🔥 추종매수(연기금+투신 동시)", 1
+            elif pension_reversal:
+                action, priority = "🔥 추종매수(연기금 반전)", 1
+            elif trust_reversal:
+                action, priority = "⚠️ 추종매수(투신 반전 — 참고용)", 2
+            elif trust_surge:
+                action, priority = "⚠️ 추종매수(투신 급증 — 참고용)", 2
+            else:
+                action, priority = "🔻 추종매도(외국인 반전)", 1
+
+            signal = {
+                "session": session_label, "code": code, "name": name,
+                "action": action, "priority": priority, "sentiment": sentiment,
+                "prior_pension_won": prior["pension_won"], "today_pension_won": pension_today,
+                "prior_trust_won": prior["trust_won"], "today_trust_won": trust_today,
+                "prior_foreigner_won": prior["foreigner_won"], "today_foreigner_won": foreigner_today,
+                "time": datetime.now().strftime("%H:%M:%S"),
+                "dev5": ma["dev5"], "dev20": ma["dev20"],
+            }
+            _log_signal(signal)
+
+            if pension_reversal:
+                reversal_alerts.append((pension_today,
+                    f"{name}({code}) | {sentiment} | 연기금 {_fmt_won(prior['pension_won'])} → {_fmt_won(pension_today)}"
+                    f" | 이격도 {ma['dev5']}% / {ma['dev20']}%"))
+        except Exception:
+            errors += 1
+            _log_error(f"collect_session {session_label} {name}({code})")
+
+    # ③ 세션당 메시지 1건으로 합쳐서 전송 (반전 → 연기금 순매수 → 외국인 순매도 순서)
+    max_alert_lines = 25
+    blocks = []
+    if reversal_alerts:
+        reversal_alerts.sort(key=lambda x: x[0], reverse=True)   # 오늘 매수 금액이 큰 순
+        lines = [line for _, line in reversal_alerts[:max_alert_lines]]
+        if len(reversal_alerts) > max_alert_lines:
+            lines.append(f"… 외 {len(reversal_alerts) - max_alert_lines}종목")
+        blocks.append(f"🚨 *연기금 반전 매수 감지* ({len(reversal_alerts)}종목)\n" + "\n".join(lines))
+    if buyers:
+        blocks.append("📈 *연기금 순매수 중* (관심종목 내)\n"
+                      + "\n".join(f"> {n}({c}): {_fmt_won(a)}" for n, c, a in buyers[:15]))
+    if sellers:
+        blocks.append("📉 *외국인 순매도 중* (관심종목 내)\n"
+                      + "\n".join(f"> {n}({c}): {_fmt_won(a)}" for n, c, a in sellers[:15]))
+
+    if blocks:
+        msg = f"📡 *[{session_label}] 장중 잠정 수급*\n\n" + "\n\n".join(blocks)
+        if errors:
+            msg += f"\n\n⚠️ 종목 {errors}건은 처리 중 오류로 빠졌습니다"
+        send_telegram(msg)
+    elif errors:
+        send_telegram(f"⚠️ [{session_label}] 종목 {errors}건 처리 중 오류 — 보낼 결과 없음")
 
 
 def _fmt_won(w: float) -> str:
