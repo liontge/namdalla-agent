@@ -159,7 +159,67 @@ def control_main(h=5, edges=(-3, 3, 8)):
     insight.LION_HEAVY, insight.LION_MIN_EOK = 8, 20
 
 
+def _nw_t(x, lag=4):
+    """Newey-West t값 (겹치는 수익률 구간의 자기상관 보정)"""
+    x = np.asarray(x, float)
+    x = x[~np.isnan(x)]
+    T = len(x)
+    if T < 10:
+        return np.nan
+    e = x - x.mean()
+    v = e @ e / T
+    for j in range(1, lag + 1):
+        v += 2 * (1 - j / (lag + 1)) * (e[j:] @ e[:-j]) / T
+    return x.mean() / np.sqrt(v / T)
+
+
+def robust_main(h=5):
+    """강건성 검증: (1) 진입 t vs t+1 (2) 날짜별 횡단면 회귀(Fama-MacBeth)로 직전 1/5일 등락 연속 통제
+       (3) Newey-West t값 (4) 신호 종목의 미래 종가 결측률(이탈 편향)"""
+    df = insight.load_trend_data()
+    close, fwd, bench = build_forward(df)
+    p5 = (close / close.shift(5) - 1) * 100
+    p1 = (close / close.shift(1) - 1) * 100
+    sigs = {"사자(대기+사냥)": None, "경계": None, "기관매집": variant_inst, "연기금매집": variant_pension}
+    print(f"+{h}일 수익률, 계수=같은 날 직전1·5일 등락 통제 후 신호 종목의 초과(%p), t=Newey-West(lag4)")
+    print(f"{'신호':<14}{'진입':>4} | {'날짜수':>5} {'건수':>5} {'원초과':>7} {'t':>6} | {'통제계수':>7} {'t':>6} | 결측률(신호/전체)")
+    for name, fn in sigs.items():
+        if fn is None:
+            s, _ = collect(df, close, fwd, bench, 8, 20)
+            keep = ("대기", "사냥") if name.startswith("사자") else ("경계",)
+            s = s[s["단계"].isin(keep)]
+        else:
+            s, _ = collect(df, close, fwd, bench, stage_fn=lambda sub, fn=fn: fn(sub, heavy=8))
+        flag = pd.DataFrame(False, index=close.index, columns=close.columns)
+        for t, n in zip(s["날짜"], s["종목명"]):
+            flag.at[t, n] = True
+        for lag in (0, 1):
+            y = (close.shift(-(h + lag)) / close.shift(-lag) - 1) * 100       # t+lag 종가 진입, h일 보유
+            raw, coef, nsig = [], [], 0
+            for t in s["날짜"].unique():
+                ok = y.loc[t].notna() & p5.loc[t].notna() & p1.loc[t].notna() & close.loc[t].notna()
+                sg = flag.loc[t] & ok
+                if sg.sum() < 2 or (ok & ~sg).sum() < 10:
+                    continue
+                yy = y.loc[t][ok].values
+                raw.append(y.loc[t][sg].mean() - yy.mean())
+                X = np.column_stack([np.ones(ok.sum()), sg[ok].values.astype(float), p5.loc[t][ok].values, p1.loc[t][ok].values])
+                coef.append(np.linalg.lstsq(X, yy, rcond=None)[0][1])
+                nsig += int(sg.sum())
+            # 이탈 편향: 신호 종목 vs 그날 전체 종목의 t+h 종가 결측률
+            body = close.index[:-(h + lag)]                                   # 끝부분은 미래가 없어 제외
+            has_t = close.notna().loc[body]
+            miss = y.isna().loc[body]
+            miss_sig = miss[flag.loc[body] & has_t].stack().mean() * 100
+            miss_all = miss[has_t].stack().mean() * 100
+            print(f"{name:<14}{'t+' + str(lag):>4} | {len(raw):>5} {nsig:>5} {np.mean(raw):>+7.2f} {_nw_t(raw):>6.2f} | "
+                  f"{np.mean(coef):>+7.2f} {_nw_t(coef):>6.2f} | {miss_sig:.0f}% / {miss_all:.0f}%")
+    insight.LION_HEAVY, insight.LION_MIN_EOK = 8, 20
+
+
 def main():
+    if "--robust" in sys.argv:
+        return robust_main()
     if "--control" in sys.argv:
         return control_main()
     if "--variants" in sys.argv:

@@ -22,7 +22,7 @@ PC가 꺼져 있으면 수집/리포트 둘 다 누락됨 (목/금 누락 사례
 - insight.py: 지표, 자금 흐름 요약, 사자 신호(compute_lion_stages/format_lion)
 - report.py: LLM 프롬프트(기준일 basis), 텔레그램 발송. LLM은 Claude Haiku, Gemini 폴백 (config.py)
 - db.py: Supabase. daily_log.py: daily_signal_log 저장
-- backtest_pension.py: 신호 백테스트 (DB 읽기 전용). 옵션 없음=기본+임계값 그리드, --variants=신호 정의 변형, --control=직전 5일 등락률 통제
+- backtest_pension.py: 신호 백테스트 (DB 읽기 전용). 옵션 없음=기본+임계값 그리드, --variants=신호 정의 변형, --control=직전 5일 등락률 통제, --robust=t+1 진입·횡단면 회귀 통제·Newey-West t
 
 ## DB
 investor_trend, daily_signal_log, bigmoney_log(수집 중단, 건드리지 말 것)
@@ -35,6 +35,9 @@ investor_trend, daily_signal_log, bigmoney_log(수집 중단, 건드리지 말 �
   임계값 그리드(HEAVY 4~12, MIN_EOK 10~40)와 정의 변형(기관/연기금/외인 조합) 모두 +5일 초과수익 없음.
   직전 5일 등락률 통제 시 기관·연기금 매집 통제초과 약 -0.1%~0% (원래 음의 초과수익은 급등 종목 편중 때문, 추정).
   즉 수익 예측 신호로는 근거 없음 -> 임계값 변경 안 함, 리포트는 수급 상태 표시로만 해석.
+  --robust(t+1 진입, 직전1·5일 등락 회귀 통제, NW t): 사자·기관매집·연기금매집 |t|<1로 무효 재확인.
+  경계(기관 투매+개인 매수)는 +5일 통제 후 -1.8%p, t=-3.2 (t+1 진입). 회피 신호 후보지만 미확정:
+  날짜 73일·약 280건, 약 20개 조합 시험(다중검정), 개인 조건 뺀 '기관매도'는 불안정. 결측률 신호/전체 비슷(이탈 편향 작음).
   한계: 7개월, 조건검색 종목군 생존 편향, 5/10일 구간 중복. 데이터가 더 쌓이면 재실행.
 
 ## 사용자 선호
@@ -44,5 +47,5 @@ investor_trend, daily_signal_log, bigmoney_log(수집 중단, 건드리지 말 �
 ## TODO
 - 실제 21시 스케줄러 자동 실행(키움 자동로그인, -102) 검증
 - Supabase count="exact" 실환경 확인
-- 사자 신호 재검증: 데이터 누적 후 backtest_pension.py 재실행 (현재 결과는 위 규칙 참고)
+- 사자 신호 재검증: 데이터 누적 후 backtest_pension.py --robust 재실행. 경계 신호가 계속 유의하면 리포트 비중 상향 검토 (현재 결과는 위 규칙 참고)
 - 장애 알림을 개인 채팅으로 (개인 chat id 필요)
