@@ -42,8 +42,7 @@ CLAUDE_EFFORT = "low"
 
 
 # ── 스케줄 ──────────────────────────────────
-TIME_MORNING_REPORT = "06:00"       # 아침 리포트
-TIME_DATA_COLLECT   = "18:32"       # 장 마감 후 수집
+TIME_DATA_COLLECT   = "21:00" # 장 마감 후 수집 시작 — 끝나면 리포트 발송
 
 # ── 키움 API ─────────────────────────────────
 SCREEN_NO         = "1000"
@@ -63,14 +62,6 @@ INSIGHT_DAYS      = 5     # 수급 누적 기준 거래일
 PRICE_RANGE_DAYS  = 50     # 주가 위치(바닥권) 판단 기간
 BOTTOM_ZONE_PCT   = 40     # 가격위치 40% 미만 = 바닥권
 MIN_TRADING_DAYS  = 3      # 최소 데이터 존재 일수
-
-# ── 큰손(대량체결) 파라미터 (log 시트 기반) ──────
-# 3년치 장기 추세가 목표이나, 시트엔 수집 시작일부터 데이터가 쌓임.
-# → "전체기간"은 시트에 있는 전체를, "최근기간"은 아래 일수만 사용.
-BIGMONEY_RECENT_DAYS = 5   # 최근 추세 판단 기간 (거래일)
-BIGMONEY_TOP_N       = 7   # 매집/이탈 랭킹 개수
-BIGMONEY_MIN_DAYS    = 3    # 최소 데이터 존재 일수
-
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY", "")

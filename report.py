@@ -1,5 +1,5 @@
 """
-아침 리포트 생성 (Claude API + 웹검색)
+리포트 생성 (Claude API + 웹검색)
 ─────────────────────────────────────────────────────
 설계 원칙 (기존 Gemini 프롬프트의 문제점 개선):
 
@@ -19,7 +19,6 @@ from config import CLAUDE_API_KEY
 from google import genai
 from google.genai import types
 from insight import build_insight
-from bigmoney import build_bigmoney_insight
 from market_calendar import is_market_open
 
 ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
@@ -46,10 +45,9 @@ def list_available_models() -> list[str]:
         return []
 
 
-
-def _build_prompt(today: str, raw_data: str, raw_bigmoney: str) -> str:
-    return f"""당신은 매일 아침 수급 데이터를 해석해 인사이트를 발굴하는 애널리스트 '남달라'입니다. 오늘은 {today}입니다.
-구독자가 출근길에 폰으로 읽는 아침 리포트를 작성하세요. 짧고 간결해야 합니다.
+def _build_prompt(today: str, raw_data: str, basis: str) -> str:
+    return f"""당신은 매일 장 마감 후 수급 데이터를 해석해 인사이트를 발굴하는 애널리스트 '남달라'입니다. 오늘은 {today}입니다.
+구독자가 저녁에 폰으로 읽는 장 마감 리포트를 작성하세요. 짧고 간결해야 합니다.
 
 [이 리포트의 목적]
 구독자가 가장 궁금해하는 것은 "큰 자금이 지금 어느 방향으로 흐르고, 무엇을 사고 무엇을 팔고 있는가"입니다. 중요도 순서는 다음과 같습니다.
@@ -57,12 +55,12 @@ def _build_prompt(today: str, raw_data: str, raw_bigmoney: str) -> str:
 1순위 투신·사모펀드: 연기금이 사는 종목을 같이 사고 있는가 (기관 동반 매수).
 2순위 외국인: 위 종목에 동참하는가, 반대로 파는가.
 3순위 개인: 순매도 중인지만 봅니다. 개인 순매도는 "손바뀜 중"이라는 보조 근거로, 개인 순매수 쏠림은 설거지 위험 신호로만 짧게 씁니다.
-핵심은 숫자 나열이 아니라 데이터에서 찾아낸 인사이트이고, 큰손 자금의 방향이 한눈에 보여야 합니다. 수치 표와 '큰손 자금 흐름' 블록은 이 리포트 아래에 그대로 함께 발송되니, 수치를 길게 반복하지 마세요.
+핵심은 숫자 나열이 아니라 데이터에서 찾아낸 인사이트이고, 자금의 방향이 한눈에 보여야 합니다. 수치 표와 '투자자별 자금 흐름', '사자 신호' 블록은 이 리포트 아래에 그대로 함께 발송되니, 수치를 길게 반복하지 마세요.
 
 [절대 원칙 — 신뢰성]
-1. 이 리포트는 아래 [로컬 수급 데이터]와 [로컬 큰손 데이터]만으로 작성합니다. 수치를 바꾸거나 새로 만들지 마세요. 표에 없는 종목은 언급하지 마세요.
+1. 이 리포트는 아래 [로컬 수급 데이터]만으로 작성합니다. 수치를 바꾸거나 새로 만들지 마세요. 표에 없는 종목은 언급하지 마세요.
 2. 뉴스, 공시, 실적, 지수, 해외 증시, 종목의 재료나 원인 등 데이터에 없는 외부 정보는 쓰지 마세요. 이유를 알 수 없으면 추측하지 말고 "수급상으로만 관찰"이라고 쓰세요.
-3. 데이터의 '최근 거래일'은 오늘이 아니라 직전 거래일입니다. "오늘 매수"가 아니라 "전일" 또는 "최근 거래일"로 쓰세요.
+3. 데이터의 '최근 거래일'은 {basis}입니다. 날짜를 새로 계산하지 말고 "최근 거래일"이라고 쓰세요. 오늘 데이터가 아니라고 표시돼 있으면 "오늘"이라고 쓰지 마세요.
 4. 매수·매도 지시가 아니라 관찰과 해석을 제공합니다. "무조건", "확실히" 같은 단정 표현은 쓰지 마세요.
 5. 업종·테마는 널리 알려진 사업 분류로만 묶고, 분류가 확실한 종목만 묶으세요. 불확실하면 묶지 말고 종목 단위로 쓰세요. 분류는 해석일 뿐 표의 수치는 바꾸지 마세요.
 
@@ -73,13 +71,13 @@ def _build_prompt(today: str, raw_data: str, raw_bigmoney: str) -> str:
 ④ 연기금 매도 해석: 연기금이 파는데 위치가 높고 외국인·투신·사모도 같이 팔면 "고점 매물 출회", 투신·사모는 사는데 연기금만 팔면 "주체 간 엇갈림"입니다.
 ⑤ 엇갈림: 연기금은 사는데 외국인은 팔거나 개인이 사는 종목은 신뢰도를 낮춰 "엇갈림"이라고 쓰세요.
 ⑥ 손바뀜: 기관이 사고 개인이 파는 종목은 긍정적 보조 근거입니다. 반대로 기관이 팔고 개인이 사는 종목은 경계 신호입니다.
-⑦ 큰손 대량체결: [로컬 큰손 데이터]의 집중매수 종목이 위 종목과 겹치면 "수급+대량체결 이중 확인"입니다. 이 데이터는 매수자가 누구인지 구분하지 못합니다.
-⑧ 자금 방향: [로컬 수급 데이터] 맨 위 '큰손 자금 흐름' 블록의 방향과 판정을 그대로 따르고(뒤집지 마세요), 최근 거래일과 5일 기준이 같은 방향인지(지속) 다른지(전환)를 짚으세요.
+⑦ 사자 신호: [로컬 수급 데이터]의 '사자 신호' 블록 단계(대기·사냥·털기·경계)는 코드가 판정한 값이니 바꾸지 마세요. 대기=기관 매집·개인 투매에 외국인은 아직, 사냥=거기에 외국인 합류, 털기=사자 구간 뒤 개인 유입 급증, 경계=기관 투매·개인 매수(반대 케이스)입니다. 사냥·대기를 우선 다루되 5일 등락률이 작으면 "아직 가격 반영 전", 이미 크게 올랐으면 "이미 반영"으로 구분하고, 털기·경계는 반드시 짧게 경고하세요.
+⑧ 자금 방향: [로컬 수급 데이터] 맨 위 '투자자별 자금 흐름' 블록의 방향과 판정을 그대로 따르고(뒤집지 마세요), 최근 거래일과 5일 기준이 같은 방향인지(지속) 다른지(전환)를 짚으세요.
 뚜렷한 패턴이 없으면 억지로 만들지 말고 "뚜렷한 신호 없음"이라고 쓰세요. 패턴이 여러 개면 연기금 규모가 크고 위치가 낮은 종목을 우선하세요.
 
 [출력 구성 — 이 순서와 형식을 그대로 지키세요]
 
-🧭 *큰손 자금 흐름*
+🧭 *투자자별 자금 흐름*
 - 방향: 기관·외국인·개인이 사는지 파는지, 최근 거래일과 5일이 같은 방향인지 (한 줄)
 - 유입: 연기금·기관 순매수가 몰리는 업종·테마 (대표 종목 2~3개)
 - 유출: 연기금·기관 순매도가 몰리는 업종·테마 (대표 종목 2~3개)
@@ -87,9 +85,13 @@ def _build_prompt(today: str, raw_data: str, raw_bigmoney: str) -> str:
 📌 *핵심 인사이트*
 - 종목 — 한 문장 (최대 3개)
 
+🦁 *사자 신호*
+- 사냥·대기: 눈에 띄는 2~3종목 (기관·개인 방향, 외국인 합류 여부, 5일 등락률)
+- 털기·경계: 있으면 한 줄로 경고. 없으면 "오늘은 해당 없음"
+
 🏦 *연기금*
 *반전*
-- 종목 — 5일 -468억 → 전일 +148억 (직전 방향 → 최근 방향)
+- 종목 — 5일 -468억 → 최근일 +148억 (직전 방향 → 최근 방향)
 *매수*
 - 종목 5일 +금액억 · 패턴(하루 집중/연속/꾸준) · 위치 N%
 *매도*
@@ -116,15 +118,12 @@ def _build_prompt(today: str, raw_data: str, raw_bigmoney: str) -> str:
 [로컬 수급 데이터 — 키움 API 실측치]
 {raw_data}
 
-[로컬 큰손 데이터 — 1억 초과 대량체결 누적, 주체 구분 없음]
-{raw_bigmoney}
-
 [형식 규칙 — 텔레그램 메시지, 폰 화면 기준]
 - 짧은 문장, 명사형 마무리로 씁니다. 한 줄은 40자 안팎으로 하고, 종목을 나열하는 줄만 예외입니다.
 - 제목, 인사말, 분석기간 안내, 맨 끝 고정 문구 외의 면책 문구는 쓰지 마세요.
 - 굵게는 *텍스트* (별표 1개)만 씁니다. 별표 2개(**), # 제목, 표, 가로선은 쓰지 마세요.
 - 이모지는 위 구성의 제목에만 쓰고, 항목은 - 로 시작하는 세로 목록으로 씁니다.
-- 전체 길이는 1,500자 이내.
+- 전체 길이는 1,700자 이내.
 """
 
 def call_gemini(prompt: str) -> str | None:
@@ -302,7 +301,7 @@ def send_morning_report():
     today = datetime.now().strftime("%Y-%m-%d (%A)")
     print(f"> 리포트 생성 시작: {datetime.now()}")
 
-    pension_signals, bigmoney_signals = None, None
+    pension_signals = None
 
     # 1. 로컬 수급 분석 (결정론적 계산)
     try:
@@ -311,21 +310,21 @@ def send_morning_report():
         print(f"❌ 수급 분석 실패: {e}")
         insight_text, raw_data = "⚠️ 수급 데이터 분석 실패 — 시트 연결 확인 필요", "데이터 없음"
 
-    # 1-1. 큰손 대량체결 분석 (결정론적 계산)
-    try:
-        bigmoney_text, raw_bigmoney, bigmoney_signals  = build_bigmoney_insight()
-    except Exception as e:
-        print(f"❌ 큰손 데이터 분석 실패: {e}")
-        bigmoney_text, raw_bigmoney = "⚠️ 큰손 데이터 분석 실패 — 시트 연결 확인 필요", "데이터 없음"
-
-    if pension_signals and bigmoney_signals:
+    if pension_signals:
         try:
             from daily_log import save_daily_signal_log
-            save_daily_signal_log(pension_signals, bigmoney_signals)
+            save_daily_signal_log(pension_signals)
         except Exception as e:
             print(f"⚠️ daily_signal_log 저장 실패: {e}")
 
-    prompt = _build_prompt(today, raw_data, raw_bigmoney)
+    day_to = str((pension_signals or {}).get("day_to") or "")
+    if len(day_to) == 8:
+        d = datetime.strptime(day_to, "%Y%m%d")
+        basis = f"{d:%Y-%m-%d}({'월화수목금토일'[d.weekday()]}) 장 마감 기준" + ("" if d.date() == datetime.now().date() else " (오늘 데이터가 아님)")
+    else:
+        basis = "확인 불가 (날짜를 단정하지 마세요)"
+
+    prompt = _build_prompt(today, raw_data, basis)
     ai_text = _generate(prompt)
         
     if not ai_text:
@@ -334,9 +333,9 @@ def send_morning_report():
     # 3. 조립 후 슬랙 전송
     report = (
         _model_header()
+        + f"📅 {basis}\n\n"
         + ai_text
         + "\n\n" + insight_text
-        + "\n\n" + bigmoney_text
         + "\n\n📰 *실시간 속보*\n"
         + "• [연합인포맥스 실시간](https://news.einfomax.co.kr/news/articleList.html)\n"
         + "• [뉴욕/해외시황](https://news.einfomax.co.kr/news/articleList.html?sc_section_code=S1N21)\n"

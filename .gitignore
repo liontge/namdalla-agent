@@ -1,21 +1,31 @@
 # 민감 정보
 .env
+.env.*
 credentials.json
 
-# 로그/데이터 부산물
-*.txt
+# 실행 산출물
+code_*.txt
+trend_*.txt
+conclusion_*.txt
+pension_*.txt
+accnt_*.txt
+log_*.txt
+error_log.txt
+bench_report_*.txt
+follow_*
 *.csv
+*.jsonl
 *.log
 log/
+claude_spend.json
 
-# 파이썬 캐시
+# 백업/테스트
+*.bak*
+_test_*/
+
+# 파이썬
 __pycache__/
 *.pyc
 
-# 에디터/도구 설정
-.claude/
-
-*.jsonl
-*.bak
-*.bak2
-claude_spend.json
+# Claude Code: 개인 설정만 제외, settings.json은 공유
+.claude/settings.local.json

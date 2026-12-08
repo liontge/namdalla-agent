@@ -27,19 +27,8 @@ from PyQt5.QtCore import QEventLoop, QTimer
 from datetime import datetime
 
 import config
-from config import (SCREEN_NO, SCREEN_TREND, TR_SLEEP, TR_SLEEP_FAST, EXCLUDE_KEYWORDS, EXCLUDE_CODES, ESSENTIAL_CODES)
+from config import (SCREEN_NO, SCREEN_TREND, TR_SLEEP_FAST, EXCLUDE_KEYWORDS, EXCLUDE_CODES, ESSENTIAL_CODES)
 from market_calendar import is_market_open
-
-# 체결금액 구간 정의: (라벨, 하한 초과, 상한 이하)
-BUCKETS = [
-    ("1억이하",  50_000_000,    100_000_000),
-    ("5억이하",  100_000_000,   500_000_000),
-    ("10억이하", 500_000_000,   1_000_000_000),
-    ("20억이하", 1_000_000_000, 2_000_000_000),
-    ("50억이하", 2_000_000_000, 5_000_000_000),
-    ("50억초과", 5_000_000_000, float("inf")),
-]
-
 
 def today_str():
     return datetime.today().strftime("%Y%m%d")
@@ -65,12 +54,6 @@ class Kiwoom(QAxWidget):
         self.cur_code = ""
         self.cur_name = ""
         self.cur_price = 0
-        self.cur_log = ""
-        self.flag = "code"       # code | accnt
-        self.set_date = "1"      # 1: 당일, 2: 전일
-
-        self.buckets = {}        # 체결 구간별 집계
-        self._reset_buckets()
 
         self.setControl("KHOPENAPI.KHOpenAPICtrl.1")
         self.OnEventConnect.connect(self._on_login)
@@ -102,40 +85,10 @@ class Kiwoom(QAxWidget):
 
     def _on_login(self, err):
         if err != 0:
-            print(f"로그인 실패 (err={err})")
-            sys.exit(0)
+            with open("error_log.txt", "a", encoding="utf-8") as f:   # 작업 스케줄러로 돌 때도 원인이 남도록
+                f.write(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] 키움 로그인 실패 err={err} "
+                        f"(-100 인증·로그인창, -101 서버·네트워크, -102 버전처리)\n")
         self.login_loop.exit()
-
-    # ═══════════════ 체결 구간 집계 ═══════════════
-    def _reset_buckets(self):
-        """구간 × 매수/매도 × (금액합, 수량합, 건수) 초기화"""
-        self.buckets = {
-            f"{label}_{side}": {"amt": 0, "vol": 0, "cnt": 0}
-            for label, _, _ in BUCKETS
-            for side in ("buy", "sell")
-        }
-
-    def _bucket_key(self, amount):
-        for label, lo, hi in BUCKETS:
-            if lo < amount <= hi:
-                return label
-        return None
-
-    def _add_conclusion(self, side, price, vol, sign=+1):
-        """체결 1건 집계 (sign=-1이면 롤백: 9시 이전 첫 체결 제거용)"""
-        amount = price * vol
-        label = self._bucket_key(amount)
-        if label is None:
-            return
-        b = self.buckets[f"{label}_{side}"]
-        b["amt"] += sign * amount
-        b["vol"] += sign * vol
-        b["cnt"] += sign * 1
-
-        if sign > 0 and amount > 100_000_000:
-            self._log_conclusion(
-                f"{self.cur_name}, 체결가: {price:,}, "
-                f"수량: {vol:,}, 금액: {amount:,} ({side})")
 
     # ═══════════════ 조건검색 → 종목 수집 ═══════════════
     def get_code(self):
@@ -183,80 +136,6 @@ class Kiwoom(QAxWidget):
                          "종목상세정보요청", "opt10001", 0, SCREEN_NO)
         self.tr_loop.exec_()
 
-    # ═══════════════ 당일전일 체결대량 (opt10055) ═══════════════
-    def collect_conclusions(self):
-        """code_YYYYMMDD.txt의 전 종목에 대해 대량체결 수집 → log 시트"""
-        src = f"{self.flag}_{self.today}.txt"
-        if not os.path.exists(src):
-            print(f"{src} 없음 — get_code 먼저 실행하세요")
-            return
-
-        with open(src, "r") as f:
-            lines = [l.strip() for l in f if l.strip()]
-
-        # 중단 후 재시작 시 이미 처리한 종목 스킵
-        done_until = ""
-        logfile = f"log_{self.today}.txt"
-        if self.flag == "code" and os.path.exists(logfile):
-            with open(logfile, "r") as f:
-                for row in f:
-                    done_until = row.split(",")[0]
-
-        for line in lines:
-            parts = line.split(",")
-            self.cur_code, self.cur_name, self.cur_price = \
-                parts[0], parts[1], parts[2]
-
-            if self.flag == "code" and done_until >= self.cur_code:
-                continue
-
-            self._reset_buckets()
-            print(f"{now_str()}: {self.cur_code}, {self.cur_name}")
-            self._request_bulk(0, self.cur_code)
-
-            if self._has_any_volume():
-                out = logfile if self.flag == "code" else f"accntlog_{self.today}.txt"
-                with open(out, "a") as f:
-                    f.write(self.cur_log)
-
-                bucket_json = {}
-                skip_1bill = (self.flag == "code")
-                for label, _, _ in BUCKETS:
-                    if skip_1bill and label == "1억이하":
-                        continue
-                    for side in ("buy", "sell"):
-                        b = self.buckets[f"{label}_{side}"]
-                        bucket_json[f"{label}_{side}"] = {
-                            "avg": (int(b["amt"] // b["vol"]) if b["vol"] > 0 else 0),
-                            "vol": max(b["vol"], 0), "cnt": max(b["cnt"], 0)}
-
-                import db
-                db.upsert_bigmoney_log({
-                    "date": int(self.today), "code": self.cur_code.zfill(6),
-                    "name": self.cur_name, "close": self.cur_price,
-                    "buckets": bucket_json,
-                })
-
-        print(f"{now_str()}: logging complete!!")
-
-    def _has_any_volume(self):
-        skip_1bill = (self.flag == "code")  # log 시트엔 1억이하 구간 미포함
-        for label, _, _ in BUCKETS:
-            if skip_1bill and label == "1억이하":
-                continue
-            for side in ("buy", "sell"):
-                if self.buckets[f"{label}_{side}"]["vol"] > 0:
-                    return True
-        return False
-
-    def _request_bulk(self, prev_next, code):
-        time.sleep(TR_SLEEP)
-        self.dynamicCall("SetInputValue(QString, QString)", "종목코드", code)
-        self.dynamicCall("SetInputValue(QString, QString)", "당일전일", self.set_date)
-        self.dynamicCall("CommRqData(QString, QString, int, QString)",
-                         "당일전일체결대량요청", "opt10055", prev_next, SCREEN_NO)
-        self.tr_loop.exec_()
-
     # ═══════════════ 투자자별 수급 (opt10059) ═══════════════
     def collect_investor_trend(self, target_date=None, code_file=None):
         """
@@ -270,7 +149,7 @@ class Kiwoom(QAxWidget):
         src = code_file or f"code_{self.today}.txt"
         if not os.path.exists(src):
             print(f"[오류] {src} 파일 없음")
-            return
+            return 0
 
         with open(src, "r", encoding="cp949") as f:
             codes = [l.split(",")[0].strip() for l in f if l.strip()]
@@ -296,6 +175,7 @@ class Kiwoom(QAxWidget):
             self.tr_loop.exec_()
 
         print(f"{now_str()}: ★ [{target_date}] 투자동향 수집 완료")
+        return len(codes)      # 요청한 종목 수 (main.py가 저장 건수와 비교해 수집 완료 여부를 판단)
 
     def backfill_trend(self, dates: list, code_file: str = None):
         """과거 영업일 리스트를 순회하며 수급 백필"""
@@ -310,8 +190,6 @@ class Kiwoom(QAxWidget):
         try:
             if rqname == "종목상세정보요청":
                 self._handle_stock_info(trcode, rqname)
-            elif rqname == "당일전일체결대량요청":
-                self._handle_bulk(trcode, rqname, prev_next)
             elif rqname.startswith("투동_"):
                 self._handle_trend(trcode, rqname)
         except Exception as e:
@@ -327,58 +205,6 @@ class Kiwoom(QAxWidget):
         self.cur_price = abs(int(raw)) if raw else 0
         self.cur_name = self._get(trcode, rqname, 0, "종목명")
         self._exit_loop()
-
-    def _handle_bulk(self, trcode, rqname, prev_next):
-        cnt = self.dynamicCall("GetRepeatCnt(QString, QString)", trcode, rqname)
-        prev = None  # 마지막 처리 체결 (동시호가 롤백용)
-
-        for i in range(cnt):
-            tm = self._get(trcode, rqname, i, "체결시간")
-            price = abs(int(self._get(trcode, rqname, i, "체결가")))
-            raw_vol = self._get(trcode, rqname, i, "체결량").replace(" ", "")
-
-            if "+" in raw_vol:
-                side, vol = "buy", int(raw_vol)
-            elif "-" in raw_vol:
-                side, vol = "sell", abs(int(raw_vol))
-            else:
-                continue
-
-            if tm > "180000":          # 넥스트레이드 포함 18시 이후 제외
-                continue
-            if tm < "090000":          # 9시 이전 → 직전 처리분(장전 첫 체결) 롤백 후 중단
-                if prev:
-                    self._add_conclusion(prev[0], prev[1], prev[2], sign=-1)
-                break
-            self._add_conclusion(side, price, vol)
-            prev = (side, price, vol)
-
-        if prev_next == "2":
-            self._request_bulk(prev_next, self.cur_code)
-            return
-
-        self._finalize_bulk_log()
-        self._exit_loop()
-
-    def _finalize_bulk_log(self):
-        """구간별 평균가 산출 후 CSV 라인 생성"""
-        code = self.cur_code
-        if code.isdigit():
-            code = "'" + code.zfill(6)
-
-        parts = [self.today, code, self.cur_name, str(self.cur_price)]
-        skip_1bill = (self.flag == "code")
-
-        for label, _, _ in BUCKETS:
-            if skip_1bill and label == "1억이하":
-                continue
-            for side in ("buy", "sell"):
-                b = self.buckets[f"{label}_{side}"]
-                avg = int(b["amt"] // b["vol"]) if b["vol"] > 0 else 0
-                parts += [str(avg), str(max(b["vol"], 0)), str(max(b["cnt"], 0))]
-
-        self.cur_log = ",".join(parts) + "\n"
-        self._disconnect_screen(SCREEN_NO)
 
     def _handle_trend(self, trcode, rqname):
         code = rqname.split("_")[1].strip()
@@ -421,28 +247,16 @@ class Kiwoom(QAxWidget):
     def _disconnect_screen(self, scrno):
         self.dynamicCall("DisconnectRealData(QString)", scrno)
 
-    # ═══════════════ 로깅 ═══════════════
-    def _log_conclusion(self, msg):
-        print(msg)
-        with open(f"conclusion_{self.today}.txt", "a") as f:
-            f.write(f"{now_str()} {msg}\n")
-
     # ═══════════════ 일일 루틴 진입점 ═══════════════
     def run_daily(self):
-        """장 마감 후 일일 수집: 종목 갱신 → 대량체결 → 투자자 수급"""
+        """장 마감 후 일일 수집: 종목 갱신 → 투자자 수급"""
+        self.today = today_str()
         if not is_market_open():
             print(f"⏸️ {self.today} 휴장일 — 데이터 수집 건너뜀")
-            sys.exit(0)
+            return 0
 
         if not os.path.exists(f"code_{self.today}.txt"):
             self.get_code()
             time.sleep(10)
 
-        self.flag = "code"
-        self.set_date = "1"
-        self.collect_conclusions()
-
-        time.sleep(TR_SLEEP_FAST)
-        self.collect_investor_trend()
-
-        sys.exit(0)
+        return self.collect_investor_trend()

@@ -26,8 +26,8 @@ def _top5_json(df, name_col="종목명", amount_col=None, qty_col=None, price_co
     return out
 
 
-def save_daily_signal_log(pension_signals: dict, bigmoney_signals: dict):
-    """report.py에서 insight/bigmoney 계산 직후 호출"""
+def save_daily_signal_log(pension_signals: dict):
+    """report.py에서 insight 계산 직후 호출"""
     day = pension_signals.get("day_to")
     if day is None:
         print("⚠️ day_to 없음 — daily_signal_log 저장 스킵")
@@ -41,8 +41,7 @@ def save_daily_signal_log(pension_signals: dict, bigmoney_signals: dict):
         "pension_sell_1d": _top5_json(p1.get("sell"), amount_col="연기금금액억", qty_col="연기금", price_col="종가"),
         "pension_buy_5d": _top5_json(pension_signals.get("pension_buy"), amount_col="연기금금액억", qty_col="연기금"),
         "pension_sell_5d": _top5_json(pension_signals.get("pension_sell"), amount_col="연기금금액억", qty_col="연기금"),
-        "bigmoney_buy": _top5_json(bigmoney_signals.get("top_buy"), amount_col="누적순매수억", price_col="최근종가"),
-        "bigmoney_sell": _top5_json(bigmoney_signals.get("top_sell"), amount_col="누적순매수억", price_col="최근종가"),
+        "bigmoney_buy": [], "bigmoney_sell": [],
         "triple_bottom": _top5_json(pension_signals.get("triple_bottom"), amount_col="스마트머니금액억"),
         "triple_all": _top5_json(pension_signals.get("triple_all"), amount_col="스마트머니금액억"),
         "double_bottom": _top5_json(pension_signals.get("double_bottom"), amount_col="스마트머니금액억"),

@@ -334,7 +334,7 @@ def _fmt_flow(rank, x, sell=False) -> str:
     s, tot = x["흐름"], x["합"]
     share = (s[-1] / tot) if tot else 0
     hit = sum(1 for v in s if (v < 0 if sell else v > 0))
-    tag = " ⚡전일 집중" if share >= 0.6 else (" 🔁 꾸준" if hit >= 4 else "")
+    tag = " ⚡최근일 집중" if share >= 0.6 else (" 🔁 꾸준" if hit >= 4 else "")
     flow = " → ".join(f"{v:+.0f}" for v in s)
     return (f"> {rank}. *{x['종목명'][:6]}* {x['현재가']:,.0f}원 | 5일 {tot:+,.0f}억{tag}\n"
             f"    {flow}\n")
@@ -450,7 +450,7 @@ def build_flow_summary(df: pd.DataFrame) -> str:
     arrow = lambda v: "▲" if v > 0 else ("▼" if v < 0 else "–")
     f0 = lambda v: f"{int(round(v)):+,d}"                      # '-0' 표기 방지
 
-    t = f"💸 *큰손 자금 흐름* (수집 {sub['종목명'].nunique()}종목 합계, 억원, 과거→최근 {len(win)}거래일)\n"
+    t = f"💸 *투자자별 자금 흐름* (수집 {sub['종목명'].nunique()}종목 합계, 억원, 과거→최근 {len(win)}거래일)\n"
     for label, _ in who:
         v = daily[label]
         t += f"• {label}  " + " → ".join(f0(x) for x in v) + f"  | 합계 {f0(sum(v))} {arrow(round(sum(v)))}\n"
@@ -473,7 +473,60 @@ def build_flow_summary(df: pd.DataFrame) -> str:
     t += f"→ {len(win)}일 기준: {verdict(inst_n, ind_n)}\n"
     t += f"→ 최근 거래일: {verdict(inst[-1], ind[-1])}"
     return t
-    
+
+LION_HEAVY = 8        # '엄청 사고 있다' 기준: 기관 5일 순매수가 그 종목 '평소 하루 규모'의 몇 배 이상인가
+LION_MIN_EOK = 20     # 너무 작은 움직임은 제외: 5일 기준 최소 금액(억원)
+
+
+def compute_lion_stages(df: pd.DataFrame) -> pd.DataFrame:
+    """종목별 '사자 단계' 판정 (코드로 계산 — LLM이 바꿀 수 없음). 기관=연기금+투신+사모, 금액=일별 수량×종가(억원)
+       대기: 기관 매집 + 개인 투매, 외국인은 아직 / 사냥: 위 + 외국인 합류
+       털기: 직전 사자 구간 뒤 개인 유입 급증 / 경계(반대): 기관 투매 + 개인 매수"""
+    days = sorted(df["날짜"].unique())
+    if len(days) < 15:
+        return pd.DataFrame()
+    sub = df[df["날짜"].isin(days[-25:])].copy()
+    sub["기관"] = (sub["연기금"] + sub["투신"] + sub["사모펀드"]) * sub["종가"] / 1e8
+    sub["외인"] = sub["외국인"] * sub["종가"] / 1e8
+    sub["개인금"] = sub["개인"] * sub["종가"] / 1e8
+    pv = lambda c: sub.pivot_table(index="날짜", columns="종목명", values=c, aggfunc="sum").sort_index().fillna(0)
+    inst, frg, ind = pv("기관"), pv("외인"), pv("개인금")
+    close = sub.pivot_table(index="날짜", columns="종목명", values="종가", aggfunc="last").sort_index().ffill()
+
+    base_i = inst.iloc[:-5].abs().median()          # 평소 하루 규모 (중앙값 — 하루짜리 블록 거래에 휘둘리지 않게)
+    base_p = ind.iloc[:-5].abs().median()
+    floor = lambda b: (b * LION_HEAVY).clip(lower=LION_MIN_EOK)
+    i5, p5, f3, p3 = inst.tail(5).sum(), ind.tail(5).sum(), frg.tail(3).sum(), ind.tail(3).sum()
+    n = lambda m, k: m.tail(k)
+    lion = ((n(inst, 5) > 0).sum() >= 4) & ((n(ind, 5) < 0).sum() >= 4) & (i5 >= floor(base_i)) & (p5 < 0)
+    warn = ((n(inst, 5) < 0).sum() >= 4) & ((n(ind, 5) > 0).sum() >= 4) & (i5 <= -floor(base_i)) & (p5 > 0)
+    hunt = lion & (f3 > 0) & ((n(frg, 3) > 0).sum() >= 2)
+    wait = lion & ~hunt
+    prior = (((inst > 0) & (ind < 0)).astype(int).rolling(5, min_periods=5).sum() >= 4).iloc[-10:].any()
+    exit_ = prior & ~lion & (p3 > 0) & ((n(ind, 3) > 0).sum() >= 2) & (p3 >= 3 * base_p.clip(lower=1))
+
+    stage = pd.Series("", index=inst.columns)
+    stage[warn], stage[exit_], stage[wait], stage[hunt] = "경계", "털기", "대기", "사냥"
+    out = pd.DataFrame({"단계": stage, "기관5일": i5, "개인5일": p5, "외인3일": f3, "개인3일": p3,
+                        "등락5일": (close.iloc[-1] / close.iloc[-6] - 1) * 100,
+                        "등락10일": (close.iloc[-1] / close.iloc[-11] - 1) * 100})
+    out = out[out["단계"] != ""].copy()
+    out["규모"] = out["기관5일"].abs()
+    return out.sort_values("규모", ascending=False).drop(columns="규모").rename_axis("종목명").reset_index()
+
+
+def format_lion(st: pd.DataFrame, top: int = 7) -> str:
+    def block(stage, title):
+        sub = st[st["단계"] == stage].head(top) if len(st) else st
+        lines = [f"> {r['종목명'][:8]}  기관 {r['기관5일']:+,.0f}억 · 개인 {r['개인5일']:+,.0f}억 · 외인(3일) {r['외인3일']:+,.0f}억 | 5일 {r['등락5일']:+.1f}%"
+                 for _, r in sub.iterrows()]
+        return f"*{title}*\n" + ("\n".join(lines) if lines else "> 없음")
+    return ("🦁 *사자 신호* (기관=연기금+투신+사모, 최근 5일, 억원)\n"
+            + block("대기", "대기 — 기관 매집·개인 투매, 외국인은 아직") + "\n"
+            + block("사냥", "사냥 — 위 + 외국인 합류") + "\n"
+            + block("털기", "털기 — 사자 구간 뒤 개인 유입 급증") + "\n"
+            + block("경계", "경계(반대) — 기관 투매·개인 매수"))
+            
 def build_insight() -> tuple[str, str]:
     df = load_trend_data()
     g, day_from, day_to = compute_metrics(df)
@@ -532,9 +585,15 @@ def build_insight() -> tuple[str, str]:
         ["종목명", "현재가", "가격위치", "개인", "외국인", "투신", "사모",
          "개인금액억"]].to_string(index=False)
 
-    flow_text = build_flow_summary(df)                          # 큰손 자금 흐름 (코드로 계산)
-    insight_text = flow_text + "\n\n" + insight_text            # 텔레그램: AI 리포트 아래 맨 위에 표시
-    raw = flow_text.replace("*", "") + "\n\n" + raw             # LLM에도 전달 (맨 위)
+    flow_text = build_flow_summary(df)                          # 투자자별 자금 흐름 (코드로 계산)
+    try:
+        lion_text = format_lion(compute_lion_stages(df))        # 사자 신호: 대기·사냥·털기·경계 (코드로 계산)
+    except Exception as e:
+        print(f"⚠️ 사자 신호 계산 실패: {e}")
+        lion_text = ""
+    head = flow_text + ("\n\n" + lion_text if lion_text else "")
+    insight_text = head + "\n\n" + insight_text                 # 텔레그램: AI 리포트 아래 맨 위에 표시
+    raw = head.replace("*", "") + "\n\n" + raw                  # LLM에도 전달 (맨 위)
     return insight_text, raw, signals
 
 def compute_pension_1day(df: pd.DataFrame) -> dict:
@@ -547,5 +606,5 @@ def compute_pension_1day(df: pd.DataFrame) -> dict:
     return {"buy": top_buy, "sell": top_sell, "day": int(latest_day)}
 
 if __name__ == "__main__":
-    text, raw = build_insight()
+    text, raw, _ = build_insight()
     print(text)

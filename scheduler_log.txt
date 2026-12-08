@@ -1,0 +1,32 @@
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "D:\pythonTrading\kiwoom.py", line 443, in run_daily
+    self.collect_conclusions()
+  File "D:\pythonTrading\kiwoom.py", line 195, in collect_conclusions
+    lines = [l.strip() for l in f if l.strip()]
+  File "D:\pythonTrading\kiwoom.py", line 195, in <listcomp>
+    lines = [l.strip() for l in f if l.strip()]
+  File "C:\Users\awesome\.conda\envs\nsy240\lib\codecs.py", line 322, in decode
+    (result, consumed) = self._buffer_decode(data, self.errors, final)
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xb5 in position 7: invalid start byte
+
+[GetPCIdentity] VER 3.2.0.0  build 2015.8.12
+
+[GetPCIdentity] VER 3.2.0.0  build 2015.8.12
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+  File "D:\pythonTrading\kiwoom.py", line 443, in run_daily
+    self.collect_conclusions()
+  File "D:\pythonTrading\kiwoom.py", line 195, in collect_conclusions
+    lines = [l.strip() for l in f if l.strip()]
+  File "D:\pythonTrading\kiwoom.py", line 195, in <listcomp>
+    lines = [l.strip() for l in f if l.strip()]
+  File "C:\Users\awesome\.conda\envs\nsy240\lib\codecs.py", line 322, in decode
+    (result, consumed) = self._buffer_decode(data, self.errors, final)
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xb5 in position 7: invalid start byte
+
+[GetPCIdentity] VER 3.2.0.0  build 2015.8.12
+
+[GetPCIdentity] VER 3.2.0.0  build 2015.8.12
+'/c'은(는) 내부 또는 외부 명령, 실행할 수 있는 프로그램, 또는
+배치 파일이 아닙니다.

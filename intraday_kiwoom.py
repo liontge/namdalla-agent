@@ -12,6 +12,7 @@
    장마감 후 확정치(opt10059)에서만 확인 가능합니다.
 """
 import sys
+from datetime import datetime
 from PyQt5.QAxContainer import QAxWidget
 from PyQt5.QtCore import QEventLoop, QTimer
 
@@ -48,6 +49,9 @@ class IntradayKiwoom(QAxWidget):
     def _on_login(self, err):
         if err != 0:
             print(f"❌ 로그인 실패 (err={err})")
+            with open("error_log.txt", "a", encoding="utf-8") as f:   # 작업 스케줄러로 돌 때도 원인이 남도록
+                f.write(f"[{datetime.now():%Y-%m-%d %H:%M:%S}] 키움 로그인 실패 err={err} "
+                        f"(-100 인증·로그인창, -101 서버·네트워크, -102 버전처리)\n")
             sys.exit(0)
         self.login_loop.exit()
 
@@ -125,7 +129,7 @@ class IntradayKiwoom(QAxWidget):
                         "금액": num("순매수금액"),
                         "수량": num("순매수수량"),
                         "증감": num("순매수증감"),
-                        "현재가": abs(num("현재가")),
+                        "현재가": abs(num("현재가")),   # 키움 현재가는 등락 부호(+/-)가 붙어 오므로 절댓값
                     }
                 self.tr_data[rqname] = result
                 print(f"   [{rqname}] {cnt}종목 수신 완료")
