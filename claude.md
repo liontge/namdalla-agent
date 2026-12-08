@@ -22,7 +22,7 @@ PC가 꺼져 있으면 수집/리포트 둘 다 누락됨 (목/금 누락 사례
 - insight.py: 지표, 자금 흐름 요약, 사자 신호(compute_lion_stages/format_lion)
 - report.py: LLM 프롬프트(기준일 basis), 텔레그램 발송. LLM은 Claude Haiku, Gemini 폴백 (config.py)
 - db.py: Supabase. daily_log.py: daily_signal_log 저장
-- backtest_pension.py: 신호 백테스트 (실DB 미실행, 60거래일 이상 필요)
+- backtest_pension.py: 신호 백테스트 (DB 읽기 전용). 옵션 없음=기본+임계값 그리드, --variants=신호 정의 변형, --control=직전 5일 등락률 통제
 
 ## DB
 investor_trend, daily_signal_log, bigmoney_log(수집 중단, 건드리지 말 것)
@@ -31,7 +31,11 @@ investor_trend, daily_signal_log, bigmoney_log(수집 중단, 건드리지 말 �
 - .env, credentials.json은 읽지도 커밋하지도 않는다.
 - 테스트 때 구독자 채널로 보내지 말 것: report.send_telegram = print 로 대체.
 - 테스트용 별도 스크립트/환경변수를 새로 만들지 않는다. 실제 파일로 검증.
-- 사자 신호 임계값(LION_HEAVY=8, LION_MIN_EOK=20억)은 가설. 실데이터로 조정 예정.
+- 사자 신호 임계값(LION_HEAVY=8, LION_MIN_EOK=20억)은 가설. 2026-12-08 백테스트(146거래일, 신호 판정 122일):
+  임계값 그리드(HEAVY 4~12, MIN_EOK 10~40)와 정의 변형(기관/연기금/외인 조합) 모두 +5일 초과수익 없음.
+  직전 5일 등락률 통제 시 기관·연기금 매집 통제초과 약 -0.1%~0% (원래 음의 초과수익은 급등 종목 편중 때문, 추정).
+  즉 수익 예측 신호로는 근거 없음 -> 임계값 변경 안 함, 리포트는 수급 상태 표시로만 해석.
+  한계: 7개월, 조건검색 종목군 생존 편향, 5/10일 구간 중복. 데이터가 더 쌓이면 재실행.
 
 ## 사용자 선호
 한국어, 결론 먼저, 사실/추정 구분, 전체 재작성 말고 변경 부분(diff)만,
@@ -40,5 +44,5 @@ investor_trend, daily_signal_log, bigmoney_log(수집 중단, 건드리지 말 �
 ## TODO
 - 실제 21시 스케줄러 자동 실행(키움 자동로그인, -102) 검증
 - Supabase count="exact" 실환경 확인
-- 백테스트 실행, 사자 임계값 튜닝
+- 사자 신호 재검증: 데이터 누적 후 backtest_pension.py 재실행 (현재 결과는 위 규칙 참고)
 - 장애 알림을 개인 채팅으로 (개인 chat id 필요)
