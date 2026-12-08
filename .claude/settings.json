@@ -8,6 +8,11 @@
       "WebFetch(domain:wikidocs.net)",
       "WebFetch(domain:github.com)",
       "Bash(\"/c/Users/awesome/.conda/envs/nsy240_trbot/python.exe\" -m py_compile backfill_daily_signal_log.py)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./credentials.json)"
     ]
   }
 }
