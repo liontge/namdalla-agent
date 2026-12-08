@@ -1,0 +1,8 @@
+PyQt5
+pandas
+requests
+supabase
+python-dotenv
+schedule
+holidays
+google-genai
